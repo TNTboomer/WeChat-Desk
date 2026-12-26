@@ -2,6 +2,12 @@
 
 适用于 macOS 13 及以上的轻量 SwiftUI 工具。集中启动已安装的微信客户端，按来源导出和筛选可读备份中的聊天文本。非官方项目。
 
+## 下载
+
+[下载 Mac 应用（Apple 芯片，约 1.1 MB）](https://github.com/TNTboomer/WeChat-Desk/raw/refs/heads/main/WeChat-Desk-macOS-arm64.zip) · [完整项目源码](https://github.com/TNTboomer/WeChat-Desk/raw/refs/heads/main/WeChat-Desk-source.zip)
+
+应用包 SHA-256 为 `05e20eb1c131e5fec7a68b3ca95f61548c03f17c38f7c5caacb06351b93bebbf`。
+
 ## 快速开始
 
 - 有 Apple 芯片版压缩包时，解压后将 WeChat Desk.app 移到应用程序，打开后勾选客户端，点击「一键启动」。本地构建使用临时签名，未获 Apple 公证。系统无法验证时可从源码构建。
