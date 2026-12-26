@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .build/cache dist
+work=$(mktemp -d "$PWD/.build/build.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+app="$work/WeChat Desk.app"
+arch=$(uname -m)
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$work/Desk.iconset"
+plutil -lint Resources/Info.plist
+cp Resources/Info.plist "$app/Contents/"
+cp Resources/ArchiveView.html scripts/snapshot.py LICENSE THIRD_PARTY_LICENSE "$app/Contents/Resources/"
+xcrun swiftc -swift-version 5 -target "$arch-apple-macos13.0" -module-cache-path "$PWD/.build/cache" -O Sources/*.swift -o "$app/Contents/MacOS/WeChatDesk"
+xcrun swift -module-cache-path "$PWD/.build/cache" scripts/Icon.swift "$work/Desk.iconset" "$app/Contents/Resources/Desk.icns"
+/usr/bin/codesign --sign - "$app"
+/usr/bin/codesign --verify --strict "$app"
+name="WeChat-Desk-macOS-$arch.zip"
+ditto -c -k --keepParent --norsrc "$app" "$work/$name"
+if [[ -e "dist/WeChat Desk.app" ]]; then
+  mv "dist/WeChat Desk.app" "$work/previous.app"
+fi
+mv "$app" dist/
+mv "$work/$name" dist/
+echo "$PWD/dist/WeChat Desk.app"

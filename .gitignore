@@ -1,0 +1,16 @@
+.build/
+dist/
+.DS_Store
+__pycache__/
+*.pyc
+*.db*
+*.sqlite*
+*.jsonl
+*.csv
+*.log
+*.xcuserstate
+*.mobileprovision
+*.p12
+*.pem
+*.key
+.env*

@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>阅档 · 本地聊天记录</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:#f4f6f3;color:#1b3533;--ink:#133e38;--green:#087665;--edge:#d6dfda}
+button,input,select{font:inherit;border:1px solid var(--edge);border-radius:9px;background:white;color:inherit;padding:9px 13px;min-width:0}
+button{cursor:pointer;font-weight:550;transition:.15s}button:hover:enabled{background:#e6f0eb}button:disabled{opacity:.46;cursor:default}button.main{background:var(--green);color:white;border-color:transparent}button.main:hover:enabled{background:#075649}:focus-visible{outline:3px solid #dcad51;outline-offset:2px}
+header{background:var(--ink);color:#f8fff9;display:flex;justify-content:space-between;gap:15px;align-items:center;padding:19px 5vw}
+.brand{display:flex;align-items:center;gap:12px}.brand b{font-size:21px;letter-spacing:2px}.brand span{font-size:14px;color:#adcfbf;border-left:1px solid #74958a;padding-left:12px}
+header small{color:#baddcc}header small:before{content:"";display:inline-block;width:7px;height:7px;margin:0 9px 2px 0;border-radius:50%;background:#97e0b6}
+main{width:min(1140px,92%);margin:34px auto 70px}
+#welcome{margin:7vh auto 0;max-width:840px}h1,h2,p{margin:0}h1{font-size:clamp(27px,4vw,39px);letter-spacing:-.03em;line-height:1.3}h2{font-size:21px;overflow-wrap:anywhere}
+.sub{font-size:14px;color:#5a706b}.desc{margin:13px 0 28px;max-width:46em;line-height:1.9}
+#drop{padding:48px 16px;background:#fff;text-align:center;border:1.5px dashed #80a599;border-radius:18px}
+.icon{display:block;margin:0 auto 20px;color:#087665}.buttons,.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.buttons{justify-content:center;margin:20px auto 0}
+#drop .sub{margin-top:9px}#drop h2{font-size:20px}.help{padding:22px 0 0;font-size:14px;color:#556e67}.help summary{cursor:pointer;font-weight:600}.help p{padding:10px 0}code{overflow-wrap:anywhere}
+.bar{justify-content:space-between;margin:0 0 18px}.bar .buttons{margin:0}.bar small{color:#607570;font-size:13px}#meta{margin-top:4px;overflow-wrap:anywhere}
+#filters{display:grid;grid-template-columns:1.1fr 1.8fr 1fr 1fr auto;gap:12px;align-items:end;background:#fff;padding:18px;border:1px solid var(--edge);border-radius:14px}
+label{display:grid;gap:6px;font-size:13px;color:#586b66;min-width:0}label>*{font-size:14px;color:#152f2a;width:100%;height:42px}
+#filters button{height:42px;font-size:14px}.countbar{margin:22px 1px 13px}.countbar b{color:var(--green);font-size:19px}.countbar button{font-size:14px}
+article{background:white;border-bottom:1px solid #e5eae6;padding:19px 23px;display:grid;grid-template-columns:202px 1fr;gap:22px}
+article:first-child{border-radius:14px 14px 0 0}article:last-child{border-radius:0 0 14px 14px}
+article div,article p{overflow-wrap:anywhere;min-width:0}article b{font-size:14px;color:#146458}time,article small{display:block;font-variant-numeric:tabular-nums;font-size:13px;color:#6a7e77}article p{white-space:pre-wrap;line-height:1.8;max-height:350px;overflow:auto}
+#notice:not(:empty){margin:10px 0 20px;padding:14px 17px;background:#fff0da;border:1px solid #ede1c4;border-radius:10px;color:#80430f}
+#empty{text-align:center;padding:45px;background:white;border-radius:12px}.pager{margin:18px 0;display:flex;gap:14px;align-items:center;justify-content:center}
+body.dragging main{outline:3px dashed #099377;outline-offset:10px}
+[hidden]{display:none!important}
+@media(max-width:860px){#filters{grid-template-columns:repeat(2,1fr)}article{grid-template-columns:1fr;gap:7px}article div{display:flex;align-items:center;flex-wrap:wrap;gap:6px 13px}header{padding:14px 4vw}.brand span{display:none}#welcome{margin:25px auto}#drop{padding:35px 12px}.bar{gap:12px}main{margin-top:22px}}
+@media(max-width:500px){#filters{gap:10px;padding:12px}#filters label:nth-child(-n+2){grid-column:1/-1}button{font-size:14px}article{padding:15px}.bar .buttons{justify-content:flex-start}}
+</style></head>
+<body>
+<header><div class="brand"><svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="#a5e4c5" stroke-width="2.2" stroke-linejoin="round"><path d="M4 5h24v17H15l-8 6v-6H4zM10 11h12M10 16h8"/></svg><b>阅档</b><span>本地聊天记录</span></div><a id="returnHome" href="/" hidden style="color:#d8eee5">返回导出工具</a><small>仅在本页处理</small></header>
+<main>
+<input id="pick" type="file" accept=".csv,.jsonl,.ndjson,.json" hidden>
+<div id="notice" role="alert"></div>
+<section id="welcome">
+<h1>打开一份聊天记录</h1>
+<p class="sub desc">按会话、关键词和日期查找消息，导出选中的范围。每次只打开一份文件，换文件时清空上一份记录。</p>
+<div id="drop">
+<svg class="icon" width="65" height="56" viewBox="0 0 68 58" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"><path fill="#d9f2e6" d="M6 13a5 5 0 0 1 5-5h17l6 7h23a5 5 0 0 1 5 5v27a4 4 0 0 1-4 4H10a4 4 0 0 1-4-4z"/><path d="M34 22v18m-7-7 7 7 7-7"/></svg>
+<h2>拖放文件到这里</h2>
+<p class="sub">支持 UTF-8 编码的 CSV、JSONL 和 JSON 数组，最大 50 MiB</p>
+<div class="buttons"><button class="main" id="open">选择文件</button><button id="demo">试用模拟数据</button></div>
+</div>
+<details class="help"><summary>我有哪些文件可以打开？</summary>
+<p>支持 wechat-exporter v0.2.2 的 CSV，或带有来源、会话、时间和正文的 JSONL。JSON 数组与 JSONL 使用相同字段。时间按北京时间显示。</p>
+<p>如果已有可读的 v4 SQLite 静态备份，可用压缩包里的 snapshot.py 将群文本转换为 JSONL。本页不连接微信，也不处理加密数据库。</p>
+<p>“来源”取自文件字段，无法证明账号身份。请每次选择单一账号的文件。页面不会把消息存入浏览器数据库，导出的文件会保存在本机。</p></details>
+</section>
+<section id="workspace" hidden>
+<div class="bar"><div><small id="file"></small><h2 id="source"></h2><p class="sub" id="meta"></p></div>
+<div class="buttons"><button id="switch">换文件</button><button id="clear">关闭记录</button></div></div>
+<div id="filters">
+<label>会话<select id="group"></select></label>
+<label>查找正文或发送者<input type="search" id="keyword" placeholder="输入关键词" autocomplete="off"></label>
+<label>从<input type="date" id="from"></label>
+<label>到<input type="date" id="to"></label>
+<button id="reset">重置</button></div>
+<div class="bar countbar"><div aria-live="polite"><b id="count"></b> 条记录 <span class="sub"> · 北京时间，最新在前</span></div><div class="buttons">
+<button id="csv">导出 CSV</button><button class="main" id="jsonl">导出 JSONL</button></div></div>
+<div id="items"></div><p id="empty" hidden>这个范围内没有记录，请调整筛选条件。</p>
+<div class="pager"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div>
+</section></main>
+<script>
+'use strict';
+function csvRows(s){
+  const rows=[]; let row=[],field='',quoted=false,done=false;
+  for(let i=0;i<=s.length;i++){
+    const c=i===s.length?'\n':s[i];
+    if(quoted){
+      if(c!=='"'){field+=c;continue;}
+      if(s[i+1]==='"'){field+='"';i++;continue;}
+      quoted=false;done=true;continue;
+    }
+    if(c===','||c==='\n'||c==='\r'){
+      row.push(field);field='';done=false;
+      if(c!==','){
+        if(row.length!==1||row[0].trim()) rows.push(row);
+        row=[];if(c==='\r'&&s[i+1]==='\n')i++;
+      }
+    }else if(c==='"'&&!field&&!done)quoted=true;
+    else if(c==='"'||done)throw Error('CSV 引号格式不正确。');
+    else field+=c;
+  }
+  if(quoted)throw Error('CSV 有未闭合的引号。');
+  const head=rows.shift()||[];
+  if(new Set(head).size!==head.length)throw Error('CSV 有重复列名。');
+  return rows.map((a,i)=>{
+    if(a.length!==head.length) throw Error('CSV 第 '+(i+1)+' 条记录列数不符。');
+    return Object.fromEntries(head.map((k,n)=>[k,a[n]]));
+  });
+}
+function str(x){
+  if(x==null)return '';
+  if(typeof x==='string'||(typeof x==='number'&&Number.isSafeInteger(x)))return String(x);
+  throw Error('字段格式不支持。长消息编号请保存为带引号的字符串。');
+}
+function dateParts(value){
+  const m=/^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)?$/.exec(value);
+  if(!m||Number(m[2])<1||Number(m[2])>12||Number(m[3])<1||Number(m[3])>new Date(Date.UTC(+m[1],+m[2],0)).getUTCDate()||Number(m[4])>23)throw Error('日期无效。请使用含时分秒的 ISO 时间。');
+  const n=Date.parse(value.replace(' ','T')+(m[8]?'':'+08:00'));
+  if(!Number.isFinite(n))throw Error('无法识别消息时间。');
+  const cn=new Date(n+28800000).toISOString().slice(0,19);
+  return {n,day:cn.slice(0,10),stamp:cn.replace('T',' '),iso:cn+(n%1000?'.'+String(n%1000).padStart(3,'0'):'')+'+08:00'};
+}
+function parseData(s,ext){
+  s=s.replace(/^\uFEFF/,'').trimEnd();
+  let raw;
+  if(ext==='csv')raw=csvRows(s);
+  else if(s.trimStart().startsWith('['))raw=JSON.parse(s);
+  else raw=s.split(/\r?\n/).filter(x=>x.trim()).map(x=>JSON.parse(x));
+  if(!Array.isArray(raw)||!raw.length)throw Error('没有可打开的记录。');
+  const labels=new Map(),seen=new Map(),rows=[];
+  let duplicates=0,identity,source;
+  for(const o of raw){
+    if(!o||typeof o!=='object'||Array.isArray(o))throw Error('每条消息都需要一个对象。');
+    const src=str(o.source??o['导出账号名称']).trim(),owner=str(o.account??o['导出账号内部标识']).trim();
+    const ref=str(o.group_ref??o['会话内部标识']),group=str(o.group??o['会话名称']).trim();
+    const text=str(o.text??o['内容']),kind=str(o.kind??o['类型'])||'文本';
+    const sender=str(o.sender??o['发送者']),sid=str(o.server_id??o['服务端消息ID']),lid=str(o.local_id??o['本地消息ID']);
+    const time=str(o.time??o['ISO8601时间']??o['完整本地时间']);
+    if(!(src||owner)||!group||!time||(!('text' in o)&&!('内容' in o)))throw Error('缺少来源、会话、时间或正文列。请核对文件格式。');
+    const who=JSON.stringify([src,owner]);
+    if(identity!==undefined && who!==identity)throw Error('检测到多个来源或账号信息不一致。请分开导入。');
+    identity=who;source=src||'单一账号（文件中未命名）';
+    const d=dateParts(time),key=JSON.stringify([ref,ref?'':group]);
+    const id=sid&&sid!=='0'?['s',sid]:lid&&lid!=='0'?['l',lid,d.n,kind]:null;
+    if(id){
+      const signature=JSON.stringify([key,id]);
+      if(seen.has(signature)){
+        const prev=seen.get(signature);
+        if(prev.text!==text||prev.n!==d.n||prev.kind!==kind||prev.sender!==sender)throw Error('相同消息编号的内容发生冲突。请检查文件来源。');
+        duplicates++;continue;
+      }
+      seen.set(signature,{text,n:d.n,kind,sender});
+    }
+    labels.set(key,group);
+    rows.push({...d,key,data:{source,account:owner,group,group_ref:ref,time:d.iso,sender,kind,text,server_id:sid,local_id:lid}});
+  }
+  rows.sort((a,b)=>b.n-a.n);
+  return {rows,source,labels,duplicates};
+}
+function selectRows(rows,key,word,from,to){
+  word=word.trim().toLowerCase();
+  return rows.filter(r=>(!key||r.key===key)&&(!from||r.day>=from)&&(!to||r.day<=to)&&(!word||(r.data.text+'\n'+r.data.sender).toLowerCase().includes(word)));
+}
+function csvCell(v){
+  v=String(v);
+  if(/^[\s\u0000-\u001f]*[=+@-]/.test(v)||/^[\t\r\n]/.test(v))v="'"+v;
+  return '"'+v.replace(/"/g,'""')+'"';
+}
+function encodeRows(rows,fmt){
+  if(fmt==='jsonl')return rows.map(x=>JSON.stringify(x.data)).join('\n')+'\n';
+  const cols=['source','account','group','group_ref','time','sender','kind','text','server_id','local_id'];
+  return '\uFEFF'+['导出账号名称,导出账号内部标识,会话名称,会话内部标识,ISO8601时间,发送者,类型,内容,服务端消息ID,本地消息ID',...rows.map(x=>cols.map(k=>csvCell(x.data[k])).join(','))].join('\r\n')+'\r\n';
+}
+// View
+const $=id=>document.getElementById(id);
+if(typeof location!=='undefined' && location.pathname==='/archive-view' && ['127.0.0.1','localhost'].includes(location.hostname)) $('returnHome').hidden=false;
+const ex=[
+ {group:'山海读书会',sender:'木木',time:'2026-05-15T09:18:00+08:00',text:'周六的读书会改到二楼靠窗的长桌，有空的朋友可以提前十分钟来。'},
+ {group:'山海读书会',sender:'阿宁',time:'2026-05-15T09:25:16+08:00',text:'收到，我带三本摄影集，下午见。'},
+ {group:'城市漫步',sender:'林晓',time:'2026-05-16T12:45:07+08:00',text:'这次走运河边的小路。集合地点在桥下，沿途有两家很不错的旧书店。'},
+ {group:'城市漫步',sender:'乔',time:'2026-05-16T13:12:40+08:00',text:'我会带相机。日落前可以在河边停十分钟吗？'}
+].map((r,i)=>({...r,source:'演示 · 虚构记录',server_id:String(i+1)}));
+let version=0,store=null,filtered=[],page=0;
+const size=40;
+function clearFilters(){for(const id of ['group','keyword','from','to'])$(id).value='';}
+function closeFile(){
+  version++;store=null;filtered=[];page=0;clearFilters();
+  $('workspace').hidden=true;$('welcome').hidden=false;
+  for(const id of ['items','file','meta','group','source','notice','page','count'])$(id).replaceChildren();
+  $('pick').value='';
+  $('csv').disabled=$('jsonl').disabled=true;
+}
+function display(data,name){
+  store=data;
+  $('welcome').hidden=true;$('workspace').hidden=false;
+  $('source').textContent=data.source;$('file').textContent=name;
+  const rows=data.rows;
+  $('meta').textContent=data.labels.size+' 个会话 · '+rows.length+' 条 · 去重 '+data.duplicates+' 条 · '+rows[rows.length-1].day+' 至 '+rows[0].day;
+  const group=$('group'),seen=new Map();
+  group.add(new Option('全部会话',''));
+  for(const [k,g] of data.labels){let i=(seen.get(g)||0)+1;seen.set(g,i);group.add(new Option(i>1?g+' ('+i+')':g,k));}
+  clearFilters();refresh();
+}
+async function readFile(files){
+  const f=files[0],num=files.length;closeFile();const current=version;
+  if(!f||num!==1){$('notice').textContent='请一次只选一个文件。';return;}
+  try{
+    if(f.size>50*1024*1024)throw Error('单个文件请控制在 50 MiB 以内。');
+    const ext=f.name.split('.').pop().toLowerCase();
+    if(!['jsonl','json','ndjson','csv'].includes(ext))throw Error('请选择 CSV、JSON 或 JSONL 文件。');
+    $('notice').textContent='正在读取…';
+    const bytes=await f.arrayBuffer();
+    if(current!==version)return;
+    const data=parseData(new TextDecoder('utf-8',{fatal:true}).decode(bytes),ext);
+    $('notice').textContent='';display(data,f.name);
+  }catch(e){
+    if(current!==version)return;
+    closeFile();
+    $('notice').textContent=e instanceof SyntaxError?'JSON 格式无效，请检查原文件。':e instanceof TypeError?'无法读取，请确认文件为 UTF-8 编码。':e.message;
+  }
+}
+function refresh(){
+  if(!store)return;
+  const from=$('from').value,to=$('to').value;
+  $('notice').textContent=from&&to&&from>to?'起始日期不能晚于结束日期。':'';
+  filtered=selectRows(store.rows,$('group').value,$('keyword').value,from,to);page=0;render();
+}
+function node(type,text){const a=document.createElement(type);a.textContent=text;return a;}
+function render(){
+  const box=$('items');box.replaceChildren();
+  $('count').textContent=filtered.length;
+  $('empty').hidden=!!filtered.length;
+  $('csv').disabled=$('jsonl').disabled=!filtered.length;
+  for(const r of filtered.slice(page*size,(page+1)*size)){
+    const row=document.createElement('article'),info=document.createElement('div');
+    info.append(node('b',r.data.group),node('time',r.stamp));
+    if(r.data.sender)info.append(node('small',r.data.sender));
+    row.append(info,node('p',r.data.text||'['+r.data.kind+']'));box.append(row);
+  }
+  $('prev').disabled=page===0;$('next').disabled=(page+1)*size>=filtered.length;
+  $('page').textContent=(filtered.length?page+1:0)+' / '+Math.ceil(filtered.length/size);
+}
+function save(fmt){
+  if(!store||!filtered.length)return;
+  const url=URL.createObjectURL(new Blob([encodeRows(filtered,fmt)],{type:fmt==='csv'?'text/csv;charset=utf-8':'application/x-ndjson'}));
+  const a=document.createElement('a');a.href=url;
+  a.download='archive-'+new Date().toISOString().replace(/\D/g,'').slice(0,17)+'.'+fmt;
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+$('open').onclick=$('switch').onclick=()=>$('pick').click();
+$('pick').onchange=e=>readFile(e.target.files);
+$('demo').onclick=()=>{closeFile();display(parseData(JSON.stringify(ex),'json'),'示例文件 · 无真实聊天内容');};
+$('clear').onclick=closeFile;
+$('reset').onclick=()=>{clearFilters();refresh();};
+for(const id of ['group','keyword','from','to'])$(id).oninput=refresh;
+for(const id of ['csv','jsonl'])$(id).onclick=()=>save(id);
+for(const id of ['prev','next'])$(id).onclick=()=>{page+=id==='prev'?-1:1;render();window.scrollTo(0,0);};
+document.ondragover=e=>{e.preventDefault();document.body.classList.add('dragging');};
+document.ondragleave=()=>document.body.classList.remove('dragging');
+document.ondrop=e=>{e.preventDefault();document.body.classList.remove('dragging');readFile(e.dataTransfer.files);};
+window.addEventListener('pagehide',closeFile);
+</script></body></html>
