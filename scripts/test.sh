@@ -6,3 +6,5 @@ xcrun swiftc -module-cache-path "$PWD/.build/cache" Sources/Client.swift Tests/C
 .build/client-tests "$@"
 PYTHONPATH=scripts /usr/bin/python3 -B -m unittest discover -s Tests
 node --test Tests/view.cjs
+xcrun swiftc -module-cache-path "$PWD/.build/cache" Sources/Backup.swift Tests/BackupTests.swift -o .build/backup-tests
+.build/backup-tests

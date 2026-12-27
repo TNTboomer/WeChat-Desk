@@ -35,7 +35,7 @@ struct QuickMenu: View {
 }
 
 enum Page: String, CaseIterable, Identifiable {
-    case clients = "客户端", automation = "自动运行", archive = "离线阅档", history = "活动记录"
+    case clients = "客户端", automation = "自动运行", archive = "聊天记录", history = "活动记录"
     var id: String { rawValue }
     var symbol: String {
         switch self {
@@ -53,9 +53,6 @@ struct Home: View {
     @State private var confirm: Client?
     @State private var rename: Client?
     @State private var label = ""
-    @State private var source = ""
-    @State private var filter = ""
-    @State private var contacts = false
     var body: some View {
         NavigationSplitView {
             List(selection:$page) {
@@ -75,7 +72,7 @@ struct Home: View {
                         switch page ?? .clients {
                         case .clients: clientsPage
                         case .automation: automation
-                        case .archive: archive
+                        case .archive: ArchivePane()
                         case .history: history
                         }
                     }.padding(24).frame(maxWidth:840,alignment:.leading).frame(maxWidth:.infinity)
@@ -126,14 +123,26 @@ struct Home: View {
             HStack(spacing:16) {
                 Image(systemName:"rectangle.stack.fill").font(.system(size:32)).foregroundStyle(.teal)
                 VStack(alignment:.leading,spacing:6) {
-                    Text("多客户端启动").font(.title2.bold())
+                    Text("一起打开工作和个人微信").font(.title2.bold())
                     Text("已选 \(desk.selected.count) 个  ·  运行中 \(desk.running.count) 个").foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button { desk.launchSelected() } label: { Label("一键启动",systemImage:"play.fill") }
+                Button { desk.launchSelected() } label: { Label(desk.selected.count > 1 ? "一键启动 \(desk.selected.count) 个" : "启动所选",systemImage:"play.fill") }
                     .buttonStyle(.borderedProminent).controlSize(.large)
                     .disabled(desk.selected.isEmpty || desk.busy).keyboardShortcut(.return,modifiers:[.command,.shift])
             }.padding(21).background(LinearGradient(colors:[.teal.opacity(0.17),.cyan.opacity(0.05)],startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:18))
+            if desk.clients.count < 2 {
+                Text("双开需要安装两份标识不同的微信。已安装？点「手动添加」选择第二份应用。").foregroundStyle(.secondary)
+            }
+            HStack {
+                VStack(alignment:.leading,spacing:5) {
+                    Text("读取聊天记录").font(.headline)
+                    Text("自动查找本机备份，查看最近 50 条文本或导出全部匹配记录。")
+                        .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+                Spacer()
+                Button("查看备份") { page = .archive }
+            }.padding(14).background(.quaternary,in:RoundedRectangle(cornerRadius:12))
             HStack {
                 Text("已添加的应用").font(.headline)
                 Spacer()
@@ -211,25 +220,6 @@ struct Home: View {
             Text(desk.selected.isEmpty ? "尚未选择客户端" : desk.selected.map(\.name).joined(separator:"、"))
             Text("按本机时间运行。请保持工具在菜单栏运行，Mac 睡眠或退出时错过的任务不会补跑。每 30 分钟以及启动应用前检查签名，验证失败会跳过该应用。")
                 .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        }
-    }
-    private var archive: some View {
-        Group {
-            Image(systemName:"tray.full.fill").font(.system(size:46)).foregroundStyle(.teal)
-            Text("从备份导出文本").font(.title.bold())
-            Text("选择同一账号的静态可读 SQLite 备份，含 contact.db 和 message_0.db。文件保存在你选择的位置。").foregroundStyle(.secondary)
-            TextField("来源备注（必填，例如工作号）",text:$source).textFieldStyle(.roundedBorder)
-            TextField("按会话名称筛选（可选）",text:$filter).textFieldStyle(.roundedBorder)
-            Toggle("群聊之外，包含联系人表中能匹配的其他会话",isOn:$contacts)
-            Button("选择备份并导出…") { desk.exportBackup(label:source,contacts:contacts,filter:filter) }
-                .buttonStyle(.borderedProminent).disabled(source.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || desk.exporting)
-            if !desk.exportResult.isEmpty { Text(desk.exportResult).textSelection(.enabled) }
-            Divider()
-            Text("离线阅档").font(.headline)
-            Text("在默认浏览器中打开随附的本地页面，选择已导出的 CSV、JSON 或 JSONL 文件。按群名、时间和关键词筛选，再导出所需记录。").fixedSize(horizontal:false,vertical:true)
-            Button("打开本地阅档页") { desk.openArchive() }.buttonStyle(.borderedProminent).controlSize(.large)
-            Divider()
-            Text("一次只处理一个来源。不会从运行中的客户端读取消息，也不会生成聊天备份。").foregroundStyle(.secondary)
         }
     }
     private var history: some View {

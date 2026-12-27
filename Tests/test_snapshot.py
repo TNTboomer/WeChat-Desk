@@ -87,3 +87,24 @@ class Cases(unittest.TestCase):
         row=json.loads(self.out.read_text())
         self.assertEqual(row['text'],'hello:\nworld')
         self.assertEqual(report['latest'],row['time'])
+
+    def test_recent_only_chosen(self):
+        other = self.make('other', '不同的账号')
+        self.assertEqual([r['text'] for r in av.recent(other, 'B')], ['不同的账号'])
+        self.assertEqual([r['text'] for r in av.recent(self.folder, 'A')], ['第一份'])
+        self.assertEqual(av.recent(self.folder, 'A', '不存在'), [])
+        self.assertRaises(ValueError, av.recent, self.top, '不存在')
+        self.assertFalse(self.out.exists())
+
+    def test_recent_sorted_across_shards(self):
+        for n in (0,1):
+            with closing(sqlite3.connect(self.folder/('message_%s.db'%n))) as c:
+                for i in range(n,140,2):
+                    c.execute('insert into '+self.t+' values(?,?,?,?,?)',(i+100, i+10, 1717171900+i, 1, str(i)))
+                c.commit()
+        rows=av.recent(self.folder, 'work')
+        self.assertEqual([int(r['text']) for r in rows],list(range(139,89,-1)))
+
+    def test_recent_rejects_busy(self):
+        (self.folder/'message_0.db-wal').write_bytes(b'busy')
+        self.assertRaises(ValueError,av.recent,self.folder,'A')

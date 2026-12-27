@@ -176,13 +176,8 @@ import UniformTypeIdentifiers
     }
     @Published var exporting = false
     @Published var exportResult = ""
-    func exportBackup(label:String, contacts:Bool, filter:String) {
+    func exportBackup(label:String, contacts:Bool, filter:String, source:URL) {
         guard !exporting, let script=Bundle.main.url(forResource:"snapshot",withExtension:"py") else { return }
-        let panel=NSOpenPanel()
-        panel.canChooseDirectories=true
-        panel.canChooseFiles=false
-        panel.prompt="选择单份可读备份"
-        guard panel.runModal() == .OK, let source=panel.url else { return }
         let output=NSSavePanel()
         output.nameFieldStringValue="Archive-\(Int(Date().timeIntervalSince1970)).jsonl"
         output.prompt="导出到新文件"

@@ -84,6 +84,64 @@ def body(value):
     return value
 
 
+def messages(paths, label, match, contacts, start, stop, stats, newest=False):
+    stats['duplicates'] = 0
+    targets = {}
+    with open_db(paths[0]) as db:
+        for user, remark, nick in db.execute('select username,remark,nick_name from contact'):
+            if not user or (not contacts and not user.endswith('@chatroom')):
+                continue
+            if match.casefold() not in ((remark or '')+' '+(nick or '')).casefold():
+                continue
+            ref = hashlib.md5(user.encode()).hexdigest()
+            targets['Msg_'+ref] = (ref, remark or nick or '未命名会话', user.endswith('@chatroom'))
+    seen = {}
+    for part in paths[1:]:
+        with open_db(part) as db:
+            tables = {t for t, in db.execute("select name from sqlite_master where type='table'")}
+            for t in sorted(tables & targets.keys()):
+                ref, name, is_group = targets[t]
+                sql = (f'select server_id,local_id,create_time,message_content from "{t}" '
+                       'where local_type=1 and create_time>=? and create_time<? order by create_time,local_id')
+                if newest:
+                    sql = sql.split(" order by ")[0] + " order by create_time desc,local_id desc limit 50"
+                for sid, lid, ts, raw in db.execute(sql, (start, stop)):
+                    text = re.sub(r'^[a-zA-Z0-9_@.-]{1,90}:\r?\n', '', body(raw), count=1) if is_group else body(raw)
+                    if not text.strip():
+                        raise ValueError('群文本缺少正文。')
+                    key = (ref, sid) if sid else (ref, lid, ts)
+                    digest = hashlib.sha256(text.encode()).digest()
+                    if key in seen:
+                        if seen[key] != (ts, digest):
+                            raise ValueError('同编号消息内容冲突，请检查备份。')
+                        stats['duplicates'] += 1
+                        continue
+                    seen[key] = (ts, digest)
+                    row = dict(source=label.strip(), group=name, group_ref=ref,
+                               time=dt.datetime.fromtimestamp(ts, TZ).isoformat(),
+                               text=text, server_id=str(sid or ''), local_id=str(lid))
+                    yield row
+
+
+def recent(root, label, match='', contacts=False):
+    import heapq
+    if root.is_symlink() or not label.strip():
+        raise ValueError('请选择单份可读目录。')
+    root = root.resolve(strict=True)
+    paths = files(root)
+    before = state(paths)
+    rows = messages(paths, label, match, contacts, 0, 253402264800, {}, newest=True)
+    def previews():
+        for row in rows:
+            if len(row['text']) > 1500:
+                row['text'] = row['text'][:1500] + '…'
+            yield row
+    result = heapq.nlargest(50, previews(), key=lambda r: (r['time'], int(r['local_id'] or 0)))
+    if state(files(root)) != before:
+        raise ValueError('读取期间来源变化，请重新读取。')
+    return result
+
+
 def export(root, label, output, match='', since=None, until=None, contacts=False, report=None):
     if root.is_symlink():
         raise ValueError('请直接选择备份目录。')
@@ -101,59 +159,31 @@ def export(root, label, output, match='', since=None, until=None, contacts=False
     stop = int(dt.datetime.combine(until, dt.time(), TZ).timestamp()) + 86400 if until else 253402264800
     paths = files(root)
     before = state(paths)
-    targets = {}
-    with open_db(paths[0]) as db:
-        for user, remark, nick in db.execute('select username,remark,nick_name from contact'):
-            if not user or (not contacts and not user.endswith('@chatroom')):
-                continue
-            if match.casefold() not in ((remark or '')+' '+(nick or '')).casefold():
-                continue
-            ref = hashlib.md5(user.encode()).hexdigest()
-            targets['Msg_'+ref] = (ref, remark or nick or '未命名会话', user.endswith('@chatroom'))
-    seen, count, duplicates = {}, 0, 0
+    stats, count = {}, 0
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / 'data'
         with stage.open('x', encoding='utf-8') as out:
             os.chmod(stage, 0o600)
-            for part in paths[1:]:
-                with open_db(part) as db:
-                    tables = {t for t, in db.execute("select name from sqlite_master where type='table'")}
-                    for t in sorted(tables & targets.keys()):
-                        ref, name, is_group = targets[t]
-                        sql = (f'select server_id,local_id,create_time,message_content from "{t}" '
-                               'where local_type=1 and create_time>=? and create_time<? order by create_time,local_id')
-                        for sid, lid, ts, raw in db.execute(sql, (start, stop)):
-                            text = re.sub(r'^[a-zA-Z0-9_@.-]{1,90}:\r?\n', '', body(raw), count=1) if is_group else body(raw)
-                            if not text.strip():
-                                raise ValueError('群文本缺少正文。')
-                            key = (ref, sid) if sid else (ref, lid, ts)
-                            digest = hashlib.sha256(text.encode()).digest()
-                            if key in seen:
-                                if seen[key] != (ts, digest):
-                                    raise ValueError('同编号消息内容冲突，请检查备份。')
-                                duplicates += 1
-                                continue
-                            seen[key] = (ts, digest)
-                            row = dict(source=label.strip(), group=name, group_ref=ref,
-                                       time=dt.datetime.fromtimestamp(ts, TZ).isoformat(),
-                                       text=text, server_id=str(sid or ''), local_id=str(lid))
-                            out.write(json.dumps(row, ensure_ascii=False)+'\n')
-                            count += 1
-                            if report is not None:
-                                report['latest'] = max(report.get('latest', ''), row['time'])
+            for row in messages(paths, label, match, contacts, start, stop, stats):
+                out.write(json.dumps(row, ensure_ascii=False)+'\n')
+                count += 1
+                if report is not None:
+                    report['latest'] = max(report.get('latest', ''), row['time'])
         if state(files(root)) != before:
             raise ValueError('源文件在读取期间变化，已放弃输出。')
         if not count:
             raise ValueError('未找到匹配的会话文本。没有生成空结果。')
         os.link(stage, output)
-    return count, duplicates
+    return count, stats['duplicates']
 
 
 def main():
     p = argparse.ArgumentParser(description='从单份可读的 v4 SQLite 静态备份导出群文本，日期按北京时间计算。')
     p.add_argument('directory', type=Path)
     p.add_argument('--source', required=True, help='自定义来源名称，请勿填入密码等隐私信息')
-    p.add_argument('--output', required=True, type=Path)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--output', type=Path)
+    mode.add_argument('--recent', action='store_true', help='只在标准输出预览最近 50 条文本')
     p.add_argument('--group', default='', help='仅匹配会话名称或备注中含此词的群')
     p.add_argument('--contacts', action='store_true', help='同时包含联系人表中可匹配的非群会话')
     p.add_argument('--since', type=dt.date.fromisoformat)
@@ -161,6 +191,9 @@ def main():
     a = p.parse_args()
     os.umask(0o077)
     try:
+        if a.recent:
+            print(json.dumps(recent(a.directory, a.source, a.group, a.contacts)))
+            return
         report = {}
         n, dup = export(a.directory, a.source, a.output, a.group, a.since, a.until, a.contacts, report)
         print(f'已保存 {n} 条文本，最新 {report["latest"]}，去重 {dup} 条。')
