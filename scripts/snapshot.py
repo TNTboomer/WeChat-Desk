@@ -16,6 +16,49 @@ import tempfile
 
 TZ = dt.timezone(dt.timedelta(hours=8))
 MAX_TEXT = 8 * 1024 * 1024
+MANIFEST_SCHEMA = 'wechat-desk-manifest/v1'
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def append_log(log_path, event, **fields):
+    """Append a metadata-only JSONL log event (never write message bodies or keys)."""
+    if not log_path:
+        return
+    target = Path(log_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    record = dict(
+        timestamp=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+        event=event,
+        **fields,
+    )
+    with target.open('a', encoding='utf-8') as fh:
+        os.chmod(target, 0o600)
+        fh.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + '\n')
+
+
+def _chain_step(prev_hex, row):
+    canonical = json.dumps(
+        {
+            'source': row.get('source', ''),
+            'source_id': row.get('source_id', ''),
+            'group_ref': row.get('group_ref', ''),
+            'server_id': row.get('server_id', ''),
+            'local_id': row.get('local_id', ''),
+            'time': row.get('time', ''),
+            'text_sha256': hashlib.sha256(row.get('text', '').encode('utf-8')).hexdigest(),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(',', ':'),
+    ).encode('utf-8')
+    return hashlib.sha256(prev_hex.encode('ascii') + b'\n' + canonical).hexdigest()
 
 
 def files(root):
@@ -85,8 +128,9 @@ def body(value):
     return value
 
 
-def messages(paths, label, match, contacts, start, stop, stats, newest=False):
+def messages(paths, label, match, contacts, start, stop, stats, newest=False, source_id=''):
     stats['duplicates'] = 0
+    stats['shards'] = []
     targets = {}
     with open_db(paths[0]) as db:
         for user, remark, nick in db.execute('select username,remark,nick_name from contact'):
@@ -98,6 +142,15 @@ def messages(paths, label, match, contacts, start, stop, stats, newest=False):
             targets['Msg_'+ref] = (ref, remark or nick or '未命名会话', user.endswith('@chatroom'))
     seen = {}
     for part in paths[1:]:
+        shard_stat = dict(
+            name=part.name,
+            size_bytes=part.stat().st_size,
+            sha256=_sha256_file(part),
+            matched_count=0,
+            min_time_iso=None,
+            max_time_iso=None,
+            status='ok',
+        )
         with open_db(part) as db:
             tables = {t for t, in db.execute("select name from sqlite_master where type='table'")}
             for t in sorted(tables & targets.keys()):
@@ -118,10 +171,18 @@ def messages(paths, label, match, contacts, start, stop, stats, newest=False):
                         stats['duplicates'] += 1
                         continue
                     seen[key] = (ts, digest)
+                    iso = dt.datetime.fromtimestamp(ts, TZ).isoformat()
+                    shard_stat['matched_count'] += 1
+                    if shard_stat['min_time_iso'] is None or iso < shard_stat['min_time_iso']:
+                        shard_stat['min_time_iso'] = iso
+                    if shard_stat['max_time_iso'] is None or iso > shard_stat['max_time_iso']:
+                        shard_stat['max_time_iso'] = iso
                     row = dict(source=label.strip(), group=name, group_ref=ref,
-                               time=dt.datetime.fromtimestamp(ts, TZ).isoformat(),
-                               text=text, server_id=str(sid or ''), local_id=str(lid))
+                               time=iso, text=text, server_id=str(sid or ''), local_id=str(lid))
+                    if source_id:
+                        row['source_id'] = source_id
                     yield row
+        stats['shards'].append(shard_stat)
 
 
 def archive_rows(path):
@@ -221,7 +282,7 @@ def archive_state(path):
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
-def checked_records(root, label, match, contacts, start, stop, stats, newest, expected):
+def checked_records(root, label, match, contacts, start, stop, stats, newest, expected, source_id=''):
     if root.is_file():
         before = archive_state(root)
         try:
@@ -230,10 +291,19 @@ def checked_records(root, label, match, contacts, start, stop, stats, newest, ex
             raise ValueError('导出文件格式错误，请核对 UTF-8 编码与文件内容。') from exc
         if archive_state(root) != before or root.is_symlink():
             raise ValueError('文件在读取期间发生变化，请重新读取。')
+        stats.setdefault('shards', [dict(
+            name=root.name,
+            size_bytes=root.stat().st_size,
+            sha256=_sha256_file(root),
+            matched_count=None,
+            min_time_iso=None,
+            max_time_iso=None,
+            status='archive_file',
+        )])
     else:
         paths = files(root)
         before = state(paths)
-        yield from messages(paths, label, match, contacts, start, stop, stats, newest=newest)
+        yield from messages(paths, label, match, contacts, start, stop, stats, newest=newest, source_id=source_id)
         if state(files(root)) != before:
             raise ValueError('读取期间来源变化，请重新读取。')
 
@@ -253,7 +323,8 @@ def recent(root, label, match='', contacts=False, expected=()):
         dt.datetime.fromisoformat(r['time']), int(r['local_id']) if r['local_id'].isdigit() else 0))
 
 
-def export(root, label, output, match='', since=None, until=None, contacts=False, report=None, expected=()):
+def export(root, label, output, match='', since=None, until=None, contacts=False, report=None, expected=(),
+           source_id='', bundle_id='', manifest_path=None, log_path=None):
     if root.is_symlink():
         raise ValueError('请直接选择备份目录。')
     root = root.resolve(strict=True)
@@ -266,21 +337,96 @@ def export(root, label, output, match='', since=None, until=None, contacts=False
         raise ValueError('请在源目录外指定 .jsonl 文件。')
     if since and until and since > until:
         raise ValueError('起始日期晚于结束日期。')
+    if manifest_path is not None:
+        manifest_path = Path(manifest_path).absolute()
+        if manifest_path.exists() or manifest_path.is_symlink():
+            raise ValueError('清单文件已存在，请换一个文件名。')
     start = int(dt.datetime.combine(since, dt.time(), TZ).timestamp()) if since else 0
     stop = int(dt.datetime.combine(until, dt.time(), TZ).timestamp()) + 86400 if until else 253402264800
     stats, count = {}, 0
+    earliest, latest = '', ''
+    chain_head = '0' * 64
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / 'data'
         with stage.open('x', encoding='utf-8') as out:
             os.chmod(stage, 0o600)
-            for row in checked_records(root, label, match, contacts, start, stop, stats, False, expected):
+            for row in checked_records(root, label, match, contacts, start, stop, stats, False, expected, source_id=source_id):
                 out.write(json.dumps(row, ensure_ascii=False)+'\n')
                 count += 1
+                when = row['time']
+                if not earliest or when < earliest:
+                    earliest = when
+                if not latest or when > latest:
+                    latest = when
+                chain_head = _chain_step(chain_head, row)
                 if report is not None:
-                    report['latest'] = max(report.get('latest', ''), row['time'])
+                    report['latest'] = max(report.get('latest', ''), when)
         if not count:
             raise ValueError('未找到匹配的会话文本。没有生成空结果。')
         os.link(stage, output)
+
+    if report is not None:
+        report['earliest'] = earliest
+        report['latest'] = latest
+        report['chain_head_sha256'] = chain_head
+        report['shards'] = stats.get('shards', [])
+
+    if manifest_path is not None:
+        uncovered = ['仅包含文本消息 (local_type=1)']
+        if not contacts:
+            uncovered.append('未包含非群会话（未启用 --contacts）')
+        if match:
+            uncovered.append(f'已按会话关键词筛选: {match}')
+        if since or until:
+            uncovered.append(f'已按日期范围筛选: {since.isoformat() if since else "*"} ~ {until.isoformat() if until else "*"}')
+        manifest = {
+            'schema': MANIFEST_SCHEMA,
+            'generated_at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+            'source': {
+                'source_id': source_id or None,
+                'bundle_id': bundle_id or None,
+                'input_path': str(root),
+                'input_kind': 'archive_file' if root.is_file() else 'plaintext_snapshot',
+                'label': label.strip(),
+            },
+            'shards': stats.get('shards', []),
+            'coverage': {
+                'since': since.isoformat() if since else None,
+                'until': until.isoformat() if until else None,
+                'group_filter': match or None,
+                'contacts_included': bool(contacts),
+                'exported_count': count,
+                'duplicates_removed': stats.get('duplicates', 0),
+                'earliest_time_iso': earliest or None,
+                'latest_time_iso': latest or None,
+                'uncovered_reasons': uncovered,
+            },
+            'output': {
+                'path': str(output),
+                'size_bytes': output.stat().st_size,
+                'sha256': _sha256_file(output),
+            },
+            'integrity': {
+                'chain_algorithm': 'SHA-256(previous_record_hash + canonical_row)',
+                'chain_head_sha256': chain_head,
+            },
+        }
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        os.chmod(manifest_path, 0o600)
+        if report is not None:
+            report['manifest_path'] = str(manifest_path)
+
+    append_log(
+        log_path,
+        'export_completed',
+        source_id=source_id or None,
+        bundle_id=bundle_id or None,
+        input_path=str(root),
+        exported_count=count,
+        duplicates_removed=stats.get('duplicates', 0),
+        latest_time_iso=latest or None,
+        manifest_path=str(manifest_path) if manifest_path else None,
+    )
     return count, stats['duplicates']
 
 
@@ -293,6 +439,11 @@ def main():
     mode.add_argument('--recent', action='store_true', help='只在标准输出预览最近 50 条文本')
     p.add_argument('--group', default='', help='仅匹配会话名称或备注中含此词的群')
     p.add_argument('--expect-source', action='append', default=[])
+    p.add_argument('--source-id', default='', help='绑定来源唯一 ID（写入输出与清单）')
+    p.add_argument('--bundle-id', default='', help='来源客户端 Bundle ID（写入清单）')
+    p.add_argument('--manifest', type=Path, default=None, help='导出配套 provenance/覆盖范围清单路径')
+    p.add_argument('--write-manifest', action='store_true', help='在输出文件旁生成 .manifest.json 清单')
+    p.add_argument('--log-file', type=Path, default=None, help='追加结构化 JSONL 诊断日志（不含聊天正文或密钥）')
     p.add_argument('--contacts', action='store_true', help='同时包含联系人表中可匹配的非群会话')
     p.add_argument('--since', type=dt.date.fromisoformat)
     p.add_argument('--until', type=dt.date.fromisoformat)
@@ -300,13 +451,23 @@ def main():
     os.umask(0o077)
     try:
         if a.recent:
-            print(json.dumps(recent(a.directory, a.source, a.group, a.contacts, a.expect_source)))
+            rows = recent(a.directory, a.source, a.group, a.contacts, a.expect_source)
+            append_log(a.log_file, 'preview_completed', input_path=str(a.directory), preview_count=len(rows))
+            print(json.dumps(rows))
             return
+        manifest_path = a.manifest
+        if manifest_path is None and a.write_manifest:
+            manifest_path = a.output.with_suffix(a.output.suffix + '.manifest.json')
         report = {}
-        n, dup = export(a.directory, a.source, a.output, a.group, a.since, a.until, a.contacts, report, a.expect_source)
-        print(f'已保存 {n} 条文本，最新 {report["latest"]}，去重 {dup} 条。')
+        n, dup = export(
+            a.directory, a.source, a.output, a.group, a.since, a.until, a.contacts, report, a.expect_source,
+            source_id=a.source_id, bundle_id=a.bundle_id, manifest_path=manifest_path, log_path=a.log_file,
+        )
+        suffix = f' 清单 {report["manifest_path"]}' if report.get('manifest_path') else ''
+        print(f'已保存 {n} 条文本，最新 {report["latest"]}，去重 {dup} 条。{suffix}')
     except (ValueError, sqlite3.Error, OSError, OverflowError) as e:
         reason = str(e) if type(e) is ValueError else '请检查目录权限、SQLite 结构、文本编码及输出位置。'
+        append_log(a.log_file, 'operation_failed', input_path=str(a.directory), error_type=type(e).__name__, reason=reason)
         print('导出未完成。' + reason, file=sys.stderr)
         sys.exit(2)
 
