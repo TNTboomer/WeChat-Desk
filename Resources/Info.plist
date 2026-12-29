@@ -6,8 +6,8 @@
 <key>CFBundleName</key><string>WeChat Desk</string>
 <key>CFBundleDisplayName</key><string>WeChat Desk</string>
 <key>CFBundleIdentifier</key><string>org.wechatdesk.launcher</string>
-<key>CFBundleShortVersionString</key><string>0.6.0</string>
-<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleVersion</key><string>10</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>Desk.icns</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>

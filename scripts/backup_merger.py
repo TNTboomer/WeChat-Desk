@@ -238,7 +238,7 @@ def _iter_source_records(info: Dict[str, Any]) -> Iterable[Dict[str, Any]]:
         yield from _iter_v3_records(p, label)
     else:
         sub = p / "db_storage" if fmt == "v4_account_dir" else p
-        rows, _shards, _dups = chat_reader.read_messages(sub, newest_first=False)
+        rows, _shards, _dups = chat_reader.read_messages(sub, newest_first=False, include_hash=False)
         for r in rows:
             yield {
                 "origin": label,

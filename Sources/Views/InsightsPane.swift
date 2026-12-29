@@ -66,7 +66,7 @@ struct InsightsPane: View {
             busy = false
             switch res {
             case .success(let (url, total)):
-                status = "已生成（\(total) 条）"
+                status = "已生成（\(total.formatted()) 条）"
                 NSWorkspace.shared.open(url)
             case .failure(let err):
                 status = err.localizedDescription
@@ -101,9 +101,7 @@ struct InsightsPane: View {
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 98)
                     }
-                    Button {
-                        generateHTMLReport()
-                    } label: {
+                    Button { generateHTMLReport() } label: {
                         Label("生成报告", systemImage: "sparkles")
                     }
                     .primaryGlassButton()
@@ -115,62 +113,122 @@ struct InsightsPane: View {
                 }
 
                 if let s = stats {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 14)], spacing: 14) {
-                        metricCard("消息总数", "\(s.totalMessages.formatted())", icon: "bubble.left.and.bubble.right.fill", tint: .teal)
-                        metricCard("活跃天数", "\(s.activeDays)", icon: "calendar", tint: .indigo)
-                        metricCard("对话数", "\(s.conversationCount)", icon: "person.2.fill", tint: .cyan)
-                        let peak = s.hourlyCounts.enumerated().max(by: { $0.element < $1.element })?.offset ?? 0
-                        metricCard("最活跃时段", String(format: "%02d:00", peak), icon: "moon.stars.fill", tint: .blue)
-                    }
+                    let arch = InsightsEngine.archetype(hourly: s.hourlyCounts, sent: s.sentCount, received: s.receivedCount, longestStreak: s.longestStreak)
+                    let analogy = InsightsEngine.messageAnalogy(totalMessages: s.totalMessages)
 
-                    // 24h rhythm chart (native Swift Charts)
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("24 小时节奏").font(.headline)
-                        Chart(Array(s.hourlyCounts.enumerated()), id: \.offset) { hour, count in
-                            BarMark(
-                                x: .value("Hour", hour),
-                                y: .value("Count", count)
-                            )
-                            .foregroundStyle(LinearGradient(colors: [.teal, .cyan], startPoint: .bottom, endPoint: .top))
-                            .cornerRadius(4)
-                        }
-                        .chartXAxis {
-                            AxisMarks(values: [0, 6, 12, 18, 23]) { val in
-                                if let h = val.as(Int.self) {
-                                    AxisValueLabel("\(h)h")
-                                }
+                    // Playful, warm chat archetype hero card
+                    HStack(spacing: 16) {
+                        Text(arch.emoji)
+                            .font(.system(size: 40))
+                            .frame(width: 62, height: 62)
+                            .background(.teal.opacity(0.14), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                Text(arch.title).font(.title3.bold())
+                                Text(analogy)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.teal)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 3)
+                                    .background(Color.teal.opacity(0.12), in: Capsule())
                             }
+                            Text(arch.tagline).font(.callout).foregroundStyle(.secondary)
                         }
-                        .frame(height: 150)
+                        Spacer()
                     }
                     .padding(20)
                     .liquidCard()
 
-                    // Recent 90-day activity strip
-                    let recentDays = Array(s.dailyCounts.suffix(90))
-                    if !recentDays.isEmpty {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 14)], spacing: 14) {
+                        metricCard("消息总数", "\(s.totalMessages.formatted())", icon: "bubble.left.and.bubble.right.fill", tint: .teal)
+                        metricCard("活跃天数", "\(s.activeDays)", icon: "calendar", tint: .indigo)
+                        metricCard("最长连续", "\(s.longestStreak) 天", icon: "flame.fill", tint: .orange)
+                        let peak = s.hourlyCounts.enumerated().max(by: { $0.element < $1.element })?.offset ?? 0
+                        metricCard("黄金时段", String(format: "%02d:00", peak), icon: "moon.stars.fill", tint: .blue)
+                    }
+
+                    // GitHub-style contribution heatmap
+                    let heatmap = InsightsEngine.buildHeatmap(daily: s.dailyMap, weeks: 22)
+                    if !heatmap.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("近期活跃").font(.headline)
-                            Chart(recentDays) { day in
-                                AreaMark(
-                                    x: .value("Day", day.date),
-                                    y: .value("Messages", day.count)
-                                )
-                                .foregroundStyle(LinearGradient(colors: [.teal.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom))
-                                LineMark(
-                                    x: .value("Day", day.date),
-                                    y: .value("Messages", day.count)
-                                )
-                                .foregroundStyle(.teal)
-                                .interpolationMethod(.catmullRom)
+                            HStack {
+                                Text("活跃热力图").font(.headline)
+                                Spacer()
+                                HStack(spacing: 4) {
+                                    Text("少").font(.caption2).foregroundStyle(.secondary)
+                                    ForEach(0..<5, id: \.self) { lvl in
+                                        RoundedRectangle(cornerRadius: 3).fill(heatColor(lvl)).frame(width: 10, height: 10)
+                                    }
+                                    Text("多").font(.caption2).foregroundStyle(.secondary)
+                                }
                             }
-                            .frame(height: 130)
+                            HStack(spacing: 4) {
+                                ForEach(Array(heatmap.enumerated()), id: \.offset) { _, col in
+                                    VStack(spacing: 4) {
+                                        ForEach(col) { cell in
+                                            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                                .fill(heatColor(cell.level))
+                                                .frame(maxWidth: .infinity)
+                                                .aspectRatio(1, contentMode: .fit)
+                                                .help("\(cell.date.formatted(date: .numeric, time: .omitted)) · \(cell.count) 条")
+                                        }
+                                    }
+                                }
+                            }
                         }
                         .padding(20)
                         .liquidCard()
                     }
 
-                    // On This Day glass capsule
+                    // 24h rhythm chart
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("24 小时节奏").font(.headline)
+                        Chart(Array(s.hourlyCounts.enumerated()), id: \.offset) { hour, count in
+                            BarMark(x: .value("Hour", hour), y: .value("Count", count))
+                                .foregroundStyle(LinearGradient(colors: [.teal, .cyan], startPoint: .bottom, endPoint: .top))
+                                .cornerRadius(4)
+                        }
+                        .chartXAxis {
+                            AxisMarks(values: [0, 6, 12, 18, 23]) { val in
+                                if let h = val.as(Int.self) { AxisValueLabel("\(h)h") }
+                            }
+                        }
+                        .frame(height: 140)
+                    }
+                    .padding(20)
+                    .liquidCard()
+
+                    // Message type composition bar
+                    if !s.typeSlices.isEmpty {
+                        let sum = max(1, s.typeSlices.reduce(0) { $0 + $1.count })
+                        let colors: [Color] = [.teal, .blue, .indigo, .cyan, .orange, .gray]
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("消息构成").font(.headline)
+                            GeometryReader { geo in
+                                HStack(spacing: 2) {
+                                    ForEach(Array(s.typeSlices.enumerated()), id: \.element.id) { idx, slice in
+                                        let w = max(4, geo.size.width * CGFloat(slice.count) / CGFloat(sum))
+                                        RoundedRectangle(cornerRadius: 4).fill(colors[idx % colors.count]).frame(width: w)
+                                    }
+                                }
+                            }
+                            .frame(height: 12)
+                            .clipShape(Capsule())
+                            HStack(spacing: 14) {
+                                ForEach(Array(s.typeSlices.enumerated()), id: \.element.id) { idx, slice in
+                                    let pct = Double(slice.count) / Double(sum) * 100
+                                    HStack(spacing: 5) {
+                                        Circle().fill(colors[idx % colors.count]).frame(width: 7, height: 7)
+                                        Text("\(slice.label) \(String(format: "%.0f%%", pct))").font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(20)
+                        .liquidCard()
+                    }
+
+                    // On This Day
                     if !s.onThisDay.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             Label("那年今日", systemImage: "clock.arrow.circlepath").font(.headline)
@@ -193,7 +251,7 @@ struct InsightsPane: View {
                                     .padding(10)
                                 }
                                 .buttonStyle(.plain)
-                                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                                .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
                             }
                         }
                         .padding(20)
@@ -222,6 +280,16 @@ struct InsightsPane: View {
                 let q = ((cal.component(.month, from: Date()) - 1) / 3) + 1
                 periodValue = "\(y)-Q\(q)"
             } else if newScope == "multi_year" { periodValue = "\(y - 2)-\(y)" }
+        }
+    }
+
+    private func heatColor(_ level: Int) -> Color {
+        switch level {
+        case 1: return Color.teal.opacity(0.28)
+        case 2: return Color.teal.opacity(0.50)
+        case 3: return Color.teal.opacity(0.74)
+        case 4: return Color.teal
+        default: return Color.primary.opacity(0.06)
         }
     }
 

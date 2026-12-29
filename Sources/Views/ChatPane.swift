@@ -5,6 +5,7 @@ struct ChatPane: View {
     let initialSourceId: String?
     let initialUsername: String?
     @EnvironmentObject var desk: Desk
+    @FocusState private var searchFocused: Bool
 
     @State private var sources = [SourceRecord]()
     @State private var selectedSourceId = ""
@@ -46,7 +47,7 @@ struct ChatPane: View {
     private func showToast(_ text: String) {
         toast = text
         Task {
-            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            try? await Task.sleep(nanoseconds: 2_400_000_000)
             if toast == text { toast = "" }
         }
     }
@@ -82,8 +83,7 @@ struct ChatPane: View {
             messages = []
             return
         }
-        let s = LocalStore(cacheDir: URL(fileURLWithPath: cdir), accountId: src.accountId)
-        store = s
+        store = LocalStore(cacheDir: URL(fileURLWithPath: cdir), accountId: src.accountId)
         loadConversations(jumpUsername: jumpUsername)
     }
 
@@ -154,12 +154,17 @@ struct ChatPane: View {
         }
     }
 
-    func copyForAI() {
-        guard let conv = selectedConv, !messages.isEmpty else { return }
-        let md = LocalStore.formatMarkdownForAI(conversation: conv.displayName, messages: messages, anonymize: anonymizeAI)
+    func copyText(_ text: String, note: String) {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(md, forType: .string)
-        showToast(anonymizeAI ? "已脱敏复制给 AI" : "已复制给 AI")
+        NSPasteboard.general.setString(text, forType: .string)
+        showToast(note)
+    }
+
+    func copyForAI(anonymize: Bool? = nil) {
+        guard let conv = selectedConv, !messages.isEmpty else { return }
+        let mask = anonymize ?? anonymizeAI
+        let md = LocalStore.formatMarkdownForAI(conversation: conv.displayName, messages: messages, anonymize: mask)
+        copyText(md, note: mask ? "已脱敏复制给 AI" : "已复制给 AI")
     }
 
     func runExport() {
@@ -280,20 +285,16 @@ struct ChatPane: View {
                 }
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 14)
+            .padding(.vertical, 12)
 
             if sources.isEmpty {
-                centeredAction(
-                    icon: "lock.shield",
-                    title: "未发现本机微信",
-                    actionTitle: "重新扫描"
-                ) { reload(keepSelection: false) }
+                centeredAction(icon: "lock.shield", title: "未发现本机微信", actionTitle: "重新扫描") {
+                    reload(keepSelection: false)
+                }
             } else if let src = selectedSource, src.cache?.ready != true {
-                centeredAction(
-                    icon: "lock.open.desktopcomputer",
-                    title: label(for: src),
-                    actionTitle: busy ? "正在处理…" : "一键解密"
-                ) { triggerUnlock(src) }
+                centeredAction(icon: "lock.open.desktopcomputer", title: label(for: src), actionTitle: busy ? "正在处理…" : "一键解密") {
+                    triggerUnlock(src)
+                }
             } else {
                 chatWorkspace
             }
@@ -304,14 +305,14 @@ struct ChatPane: View {
         .onChange(of: convQuery) { _ in
             searchTask?.cancel()
             searchTask = Task {
-                try? await Task.sleep(nanoseconds: 180_000_000)
+                try? await Task.sleep(nanoseconds: 160_000_000)
                 if !Task.isCancelled { loadConversations() }
             }
         }
         .onChange(of: msgQuery) { _ in
             searchTask?.cancel()
             searchTask = Task {
-                try? await Task.sleep(nanoseconds: 180_000_000)
+                try? await Task.sleep(nanoseconds: 160_000_000)
                 if !Task.isCancelled, let c = selectedConv { selectConversation(c) }
             }
         }
@@ -407,7 +408,7 @@ struct ChatPane: View {
                             let active = conv.username == selectedConv?.username
                             Button { selectConversation(conv) } label: {
                                 HStack(spacing: 10) {
-                                    MonogramAvatar(name: conv.displayName, size: 36, masked: desk.privacyMode)
+                                    MonogramAvatar(name: conv.displayName, size: 38, masked: desk.privacyMode)
                                     VStack(alignment: .leading, spacing: 3) {
                                         HStack {
                                             Text(conv.displayName)
@@ -421,9 +422,11 @@ struct ChatPane: View {
                                                     .foregroundStyle(.secondary)
                                             }
                                         }
-                                        Text("\(conv.messageCount) 条")
+                                        Text(conv.lastSummary ?? "\(conv.messageCount) 条")
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .privacyMask(desk.privacyMode)
                                     }
                                 }
                                 .padding(.horizontal, 10)
@@ -437,7 +440,7 @@ struct ChatPane: View {
                 }
             }
             .padding(12)
-            .frame(width: 268)
+            .frame(width: 274)
             .liquidCard(cornerRadius: 22)
 
             // Right floating glass bubble stream
@@ -445,56 +448,72 @@ struct ChatPane: View {
                 HStack(spacing: 10) {
                     if let conv = selectedConv {
                         MonogramAvatar(name: conv.displayName, size: 30, masked: desk.privacyMode)
-                        Text(conv.displayName)
-                            .font(.headline)
-                            .lineLimit(1)
-                            .privacyMask(desk.privacyMode)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(conv.displayName)
+                                .font(.headline)
+                                .lineLimit(1)
+                                .privacyMask(desk.privacyMode)
+                            Text("\(conv.messageCount) 条")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
-                        TextField("搜索消息", text: $msgQuery).textFieldStyle(.plain).frame(width: 140)
+                        TextField("搜索消息", text: $msgQuery)
+                            .textFieldStyle(.plain)
+                            .frame(width: 145)
+                            .focused($searchFocused)
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(.primary.opacity(0.05), in: Capsule())
+
+                    Button("") { searchFocused = true }
+                        .keyboardShortcut("f", modifiers: .command)
+                        .frame(width: 0, height: 0)
+                        .opacity(0)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
 
                 Divider().opacity(0.35)
 
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        if let conv = selectedConv, messages.count < conv.messageCount, msgQuery.isEmpty {
-                            Button("加载更早") { loadOlder() }
-                                .subtleGlassButton()
-                                .controlSize(.small)
-                                .frame(maxWidth: .infinity)
-                                .padding(.bottom, 6)
-                        }
-                        ForEach(messages) { m in
-                            VStack(alignment: m.isSelf ? .trailing : .leading, spacing: 3) {
-                                Text("\(m.isSelf ? "我" : m.sender) · \(String(m.time.prefix(16)).replacingOccurrences(of: "T", with: " "))")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .privacyMask(desk.privacyMode && !m.isSelf)
-                                Text(verbatim: m.text)
-                                    .textSelection(.enabled)
-                                    .padding(.horizontal, 13)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        m.isSelf
-                                            ? LinearGradient(colors: [Color.teal.opacity(0.34), Color.cyan.opacity(0.24)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                                            : LinearGradient(colors: [Color.primary.opacity(0.07), Color.primary.opacity(0.04)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    )
-                                    .privacyMask(desk.privacyMode)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            if let conv = selectedConv, messages.count < conv.messageCount, msgQuery.isEmpty {
+                                Button("加载更早") { loadOlder() }
+                                    .subtleGlassButton()
+                                    .controlSize(.small)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.bottom, 4)
                             }
-                            .frame(maxWidth: .infinity, alignment: m.isSelf ? .trailing : .leading)
+                            ForEach(Array(messages.enumerated()), id: \.element.id) { idx, m in
+                                let prevDay = idx > 0 ? String(messages[idx - 1].time.prefix(10)) : ""
+                                let curDay = String(m.time.prefix(10))
+                                if curDay != prevDay {
+                                    datePill(InsightsEngine.dateDividerLabel(iso: m.time))
+                                }
+                                messageRow(m)
+                                    .id(m.id)
+                            }
+                        }
+                        .padding(16)
+                    }
+                    .onChange(of: selectedConv?.username) { _ in
+                        if let lastId = messages.last?.id {
+                            proxy.scrollTo(lastId, anchor: .bottom)
                         }
                     }
-                    .padding(16)
+                    .onChange(of: messages.last?.id) { lastId in
+                        if let lastId, pageLimit <= 100 {
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                proxy.scrollTo(lastId, anchor: .bottom)
+                            }
+                        }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -502,5 +521,103 @@ struct ChatPane: View {
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 18)
+    }
+
+    private func datePill(_ text: String) -> some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+            .background(.primary.opacity(0.05), in: Capsule())
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private func messageRow(_ m: ChatMessageItem) -> some View {
+        let p = m.parsed
+        if p?.style == .system {
+            Text(m.text)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity)
+                .privacyMask(desk.privacyMode)
+        } else {
+            VStack(alignment: m.isSelf ? .trailing : .leading, spacing: 3) {
+                Text("\(m.isSelf ? "我" : m.sender) · \(String(m.time.dropFirst(11).prefix(5)))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .privacyMask(desk.privacyMode && !m.isSelf)
+                bubbleContent(m)
+                    .contextMenu {
+                        Button("复制正文") { copyText(m.text, note: "已复制") }
+                        Button("脱敏复制整段给 AI") { copyForAI(anonymize: true) }
+                    }
+            }
+            .frame(maxWidth: .infinity, alignment: m.isSelf ? .trailing : .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func bubbleContent(_ m: ChatMessageItem) -> some View {
+        let fill = m.isSelf
+            ? LinearGradient(colors: [Color.teal.opacity(0.32), Color.cyan.opacity(0.22)], startPoint: .topLeading, endPoint: .bottomTrailing)
+            : LinearGradient(colors: [Color.primary.opacity(0.07), Color.primary.opacity(0.04)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+
+        if let p = m.parsed, p.style == .quote {
+            VStack(alignment: .leading, spacing: 6) {
+                if !p.subtitle.isEmpty {
+                    HStack(spacing: 6) {
+                        RoundedRectangle(cornerRadius: 2).fill(Color.teal.opacity(0.7)).frame(width: 3)
+                        Text(p.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+                Text(verbatim: p.title.isEmpty ? m.text : p.title).textSelection(.enabled)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 9)
+            .background(fill, in: shape)
+            .privacyMask(desk.privacyMode)
+        } else if let p = m.parsed, [.link, .file, .forward, .miniProgram, .transfer, .redPacket].contains(p.style) {
+            let tint: Color = p.style == .redPacket ? .orange : (p.style == .transfer ? .green : .teal)
+            HStack(spacing: 10) {
+                Image(systemName: p.badge)
+                    .font(.title3)
+                    .foregroundStyle(tint)
+                    .frame(width: 28, height: 28)
+                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(p.title).font(.subheadline.weight(.medium)).lineLimit(2)
+                    if !p.subtitle.isEmpty {
+                        Text(p.subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(maxWidth: 340, alignment: .leading)
+            .background(fill, in: shape)
+            .privacyMask(desk.privacyMode)
+        } else if let p = m.parsed, p.style == .media {
+            Label(p.title, systemImage: p.badge)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(.primary.opacity(0.05), in: shape)
+                .privacyMask(desk.privacyMode)
+        } else {
+            Text(verbatim: m.text)
+                .textSelection(.enabled)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 8)
+                .background(fill, in: shape)
+                .privacyMask(desk.privacyMode)
+        }
     }
 }

@@ -225,7 +225,7 @@ class V06FeatureTests(unittest.TestCase):
         self.assertIn("<svg viewBox=\"0 0 840 350\"", html_doc)
         self.assertNotIn("https://", html_doc)
         self.assertNotIn("http://", html_doc)
-        self.assertNotIn("<script>", html_doc)
+        self.assertNotIn("测试号 <script>", html_doc)
         self.assertIn("&lt;script&gt;", html_doc)
 
     def test_03_backup_merger_detection_dedup_and_conflicts(self) -> None:

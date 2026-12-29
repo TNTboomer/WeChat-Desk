@@ -9,8 +9,17 @@ arch=$(uname -m)
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$work/Desk.iconset"
 plutil -lint Resources/Info.plist
 cp Resources/Info.plist "$app/Contents/"
-cp Resources/ArchiveView.html scripts/snapshot.py scripts/source_registry.py scripts/keystore.py scripts/sqlcipher_bridge.py scripts/lldb_capture_pid.py scripts/key_setup.py scripts/chat_reader.py scripts/client_tools.py scripts/report_engine.py scripts/backup_merger.py scripts/mcp_server.py scripts/desk_cli.py LICENSE THIRD_PARTY_LICENSE "$app/Contents/Resources/"
-xcrun swiftc -swift-version 5 -target "$arch-apple-macos13.0" -module-cache-path "$PWD/.build/cache" -O Sources/*.swift -o "$app/Contents/MacOS/WeChatDesk"
+cp Resources/ArchiveView.html \
+   scripts/snapshot.py scripts/source_registry.py scripts/keystore.py \
+   scripts/sqlcipher_bridge.py scripts/lldb_capture_pid.py scripts/key_setup.py \
+   scripts/msg_parser.py scripts/chat_reader.py scripts/client_tools.py \
+   scripts/report_engine.py scripts/backup_merger.py scripts/mcp_server.py \
+   scripts/desk_cli.py LICENSE THIRD_PARTY_LICENSE "$app/Contents/Resources/"
+swift_files=()
+while IFS= read -r line; do
+  swift_files+=("$line")
+done < <(find Sources -name '*.swift' | sort)
+xcrun swiftc -swift-version 5 -target "$arch-apple-macos13.0" -module-cache-path "$PWD/.build/cache" -O "${swift_files[@]}" -o "$app/Contents/MacOS/WeChatDesk"
 xcrun swift -module-cache-path "$PWD/.build/cache" scripts/Icon.swift "$work/Desk.iconset" "$app/Contents/Resources/Desk.icns"
 /usr/bin/codesign --sign - "$app"
 /usr/bin/codesign --verify --strict "$app"

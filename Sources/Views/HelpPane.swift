@@ -104,6 +104,26 @@ struct HelpPane: View {
                 .padding(20)
                 .liquidCard()
 
+                // Subtle health + about card
+                HStack(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("WeChat Desk 1.0").font(.headline)
+                        Text("本地离线 · 不修改原版微信 · 适度偏执的隐私保护").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let env {
+                        HStack(spacing: 10) {
+                            dot("SQLCipher", env.sqlcipher.available)
+                            dot("zstd", env.zstd.available)
+                            dot("LLDB", env.lldb.available)
+                        }
+                    } else {
+                        Button("体检") { loadDiagnostics() }.subtleGlassButton().controlSize(.small)
+                    }
+                }
+                .padding(20)
+                .liquidCard()
+
                 // Collapsed diagnostics
                 DisclosureGroup("高级与诊断", isExpanded: $showAdvanced) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -168,6 +188,13 @@ struct HelpPane: View {
                     .disabled(passphraseInput.trimmingCharacters(in: .whitespacesAndNewlines).count != 64)
                 }
             }.padding(22).frame(width: 360)
+        }
+    }
+
+    private func dot(_ label: String, _ ok: Bool) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(ok ? Color.teal : Color.orange).frame(width: 7, height: 7)
+            Text(label).font(.caption2).foregroundStyle(.secondary)
         }
     }
 

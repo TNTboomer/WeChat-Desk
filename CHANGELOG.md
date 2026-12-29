@@ -2,6 +2,34 @@
 
 All notable changes to WeChat Desk are documented here.
 
+## 1.0.0 - 2026-12-30
+
+### Architecture
+- **Textbook modular structure** (`ARCHITECTURE.md`):
+  - Reorganized Swift sources into `Sources/Core/` (pure logic, zero SwiftUI imports), `Sources/Theme/` (Liquid Glass primitives), and `Sources/Views/` (thin UI panes).
+  - Updated `scripts/build.sh` and `scripts/test.sh` to auto-discover sources and run standalone `Tests/CoreTests.swift`.
+  - Added shared `scripts/msg_parser.py` and `Sources/Core/MessageParser.swift` so WeChat XML normalization lives in one place across UI cards, exports, word clouds, and MCP search.
+
+### Added
+- **Rich native message cards & date dividers** (`Sources/Core/MessageParser.swift`, `Sources/Views/ChatPane.swift`):
+  - Renders quote/reply bars, files, links, merged forwards, mini-programs, transfers, red packets, locations, contact cards, and clean system pills instead of raw XML.
+  - Added `session.db` cleaned last-message previews, relative date pills (`今天` / `昨天` / `M 月 D 日`), auto scroll-to-bottom, `⌘F` search focus, and bubble context menus (`复制正文` / `脱敏复制整段给 AI`).
+- **Playful, geek-friendly Insights & 1.0 HTML reports** (`Sources/Core/InsightsEngine.swift`, `scripts/report_engine.py`, `Sources/Views/InsightsPane.swift`):
+  - GitHub-style contribution heatmap (SwiftUI interactive grid + offline SVG in HTML report).
+  - Chat personality archetype badge (e.g. `🌙 深夜思想家`, `🔥 连续签到传奇`, `⚖️ 双向奔赴派`) and witty word-count analogy (`约 X 本《小王子》`).
+  - Message composition bar, automatic `prefers-color-scheme: dark` report styling, and a tiny `console.log` Easter egg.
+- **`doctor` health check & Settings polish** (`scripts/desk_cli.py`, `Sources/Views/HelpPane.swift`):
+  - Added `desk_cli.py doctor` returning version, dependency status, and installed WeChat bundle signature health.
+  - Added subtle status dots and About 1.0 card in Settings.
+- **Test suites** (`Tests/CoreTests.swift`, `Tests/test_v10_features.py`).
+
+### Performance
+- `LocalStore.conversations()` and `LocalStore.quickStats()` now batch queries **per shard** (opening each `.db` once instead of once per conversation) and cache `QuickStats` in memory.
+- `chat_reader.read_messages()` gained `include_hash=False` so `report_engine`, `backup_merger`, and `mcp_server` skip redundant multi-MB SHA-256 hashing.
+
+### Changed
+- Bumped app, CLI, and MCP server version to `1.0.0` (`CFBundleVersion` `10`).
+
 ## 0.6.0 - 2026-12-30
 
 ### Added

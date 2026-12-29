@@ -106,6 +106,7 @@ struct ConversationItem: Decodable, Identifiable, Equatable, Sendable {
     let kind: String
     let messageCount: Int
     let latestTimeIso: String?
+    var lastSummary: String? = nil
 
     var id: String { username }
 }
@@ -118,6 +119,11 @@ struct ChatMessageItem: Decodable, Identifiable, Equatable, Sendable {
     let sender: String
     let kind: String
     let text: String
+    var parsed: ParsedMessage? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case serverId, localId, time, isSelf, sender, kind, text
+    }
 
     var id: String { "\(serverId)-\(localId)-\(time)" }
 }
@@ -275,6 +281,12 @@ enum SourceInspector {
         case "EXPORT_EMPTY": return "该范围暂无消息"
         default: return payload.message
         }
+    }
+
+    static func doctor() throws -> EnvReport? {
+        let data = try runCLI(["doctor"])
+        let resp = try JSONDecoder().decode(SourcesResponse.self, from: data)
+        return resp.env
     }
 
     static func scan() throws -> ([SourceRecord], EnvReport?) {

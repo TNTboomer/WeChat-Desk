@@ -22,25 +22,14 @@ import sqlite3
 import tempfile
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import msg_parser
 import source_registry as sr
 
 TZ = dt.timezone(dt.timedelta(hours=8))
 MAX_ZSTD_BYTES = 8 * 1024 * 1024
 MANIFEST_SCHEMA = "wechat-desk-manifest/v1"
 
-KIND_LABELS: Dict[int, str] = {
-    1: "文本",
-    3: "图片",
-    34: "语音",
-    42: "名片",
-    43: "视频",
-    47: "表情",
-    48: "位置",
-    49: "应用消息",
-    50: "通话",
-    10000: "系统消息",
-    10002: "撤回",
-}
+KIND_LABELS: Dict[int, str] = msg_parser.KIND_LABELS
 
 
 def _sha256_file(path: Path) -> str:
@@ -237,6 +226,7 @@ def read_messages(
     text_only: bool = False,
     limit: Optional[int] = None,
     newest_first: bool = False,
+    include_hash: bool = True,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], int]:
     """Read messages across all shards in `cache_dir`. Returns `(rows, shard_stats, duplicates)`."""
     contact_db, shards = _locate_cache_files(cache_dir)
@@ -262,7 +252,7 @@ def read_messages(
         stat: Dict[str, Any] = {
             "name": shard.name,
             "size_bytes": shard.stat().st_size,
-            "sha256": _sha256_file(shard),
+            "sha256": _sha256_file(shard) if include_hash else None,
             "matched_count": 0,
             "min_time_iso": None,
             "max_time_iso": None,
@@ -299,11 +289,8 @@ def read_messages(
                         continue
                     base_type = int(ltype or 0) & 0xFFFFFFFF
                     kind_label = KIND_LABELS.get(base_type, f"类型{base_type}")
-                    text = _decode_content(raw_content, ct_flag)
-                    if c["kind"] == "group" and base_type == 1:
-                        text = re.sub(r"^[a-zA-Z0-9_@.-]{1,90}:\r?\n", "", text, count=1)
-                    if base_type != 1 and not text:
-                        text = f"[{kind_label}]"
+                    raw_text = _decode_content(raw_content, ct_flag)
+                    text = msg_parser.format_message_text(raw_text, base_type, is_group=(c["kind"] == "group"))
                     if q and q not in text.lower() and q not in c["display_name"].lower():
                         continue
                     iso = dt.datetime.fromtimestamp(int(ts), TZ).isoformat()

@@ -111,11 +111,14 @@ def handle_tool(name: str, args: Dict[str, Any], cache_root: Path) -> Dict[str, 
             query=str(args.get("query") or ""),
             limit=lim,
             newest_first=True,
+            include_hash=False,
         )
         return {"count": len(rows), "messages": rows}
     if name == "get_stats":
         since, until, title = report_engine.period_bounds(str(args.get("scope") or "all"), str(args.get("value") or ""))
-        rows, _shards, _dups = chat_reader.read_messages(cdir, source_id=sid, since=since, until=until, newest_first=False)
+        rows, _shards, _dups = chat_reader.read_messages(
+            cdir, source_id=sid, since=since, until=until, newest_first=False, include_hash=False
+        )
         return report_engine.compute_report_stats(rows, title=title)
     raise ValueError(f"Unknown tool: {name}")
 
@@ -133,7 +136,7 @@ def handle_rpc(msg: Dict[str, Any], cache_root: Optional[Path] = None) -> Option
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "wechat-desk-local", "version": "0.6.0"},
+                "serverInfo": {"name": "wechat-desk-local", "version": "1.0.0"},
             },
         }
     if method == "tools/list":

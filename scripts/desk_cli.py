@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Unified JSON CLI for WeChat Desk 0.4.0 — multi-container discovery, key capture/import,
-SQLCipher decryption, conversation reading, and multi-format export.
+"""Unified JSON CLI for WeChat Desk 1.0.0 — multi-container discovery, key capture/import,
+SQLCipher decryption, conversation reading, reports, smart merge, clone tools, and doctor checks.
 """
 from __future__ import annotations
 
@@ -71,6 +71,20 @@ def _cache_summary(cache_root: Path, source_id: str) -> Dict[str, Any]:
 
 def cmd_env(args: argparse.Namespace) -> int:
     return _emit({"ok": True, "env": key_setup.check_environment()})
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """Friendly structured environment & clone health report."""
+    env = key_setup.check_environment()
+    apps_dir = Path("/Applications")
+    clones = []
+    if apps_dir.is_dir():
+        for app in sorted(apps_dir.glob("WeChat*.app")):
+            try:
+                clones.append(client_tools.inspect_signature(app))
+            except sr.DeskError:
+                continue
+    return _emit({"ok": True, "version": "1.0.0", "env": env, "clients": clones})
 
 
 def cmd_sources(args: argparse.Namespace) -> int:
@@ -406,6 +420,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("env", parents=[common]).set_defaults(func=cmd_env)
+    sub.add_parser("doctor", parents=[common]).set_defaults(func=cmd_doctor)
     sub.add_parser("sources", parents=[common]).set_defaults(func=cmd_sources)
     sub.add_parser("running", parents=[common]).set_defaults(func=cmd_running)
 
