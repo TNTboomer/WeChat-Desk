@@ -2,6 +2,17 @@
 
 macOS 上的微信多客户端启动器和聊天备份阅读器。适合已经分别安装了工作、个人客户端，或手头有可读聊天备份的用户。
 
+## 版本与更新日志
+
+当前源码版本为 **0.3.0**，完整变更见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/UPGRADE-0.3.md](docs/UPGRADE-0.3.md)。
+
+0.3.0 新增：
+- 跨容器 `source_id` 唯一身份绑定与多 PID 运行客户端映射（`scripts/source_registry.py`）
+- 按 `source_id` + `salt` 严格隔离的独立密钥库与逐分库审计（`scripts/keystore.py`）
+- 只读 SQLCipher 解密桥、隔离缓存与结构化错误码（`scripts/sqlcipher_bridge.py`）
+- 按目标 PID 精确附加的 LLDB 口令捕获助手（`scripts/lldb_capture_pid.py`）
+- 导出配套 `.manifest.json`（来源指纹、分库哈希、时间范围、未覆盖原因、哈希链）与元数据 JSONL 运行日志（`scripts/snapshot.py`、`scripts/desk_cli.py`）
+
 ## 下载 0.1.0
 
 [Apple 芯片版 · 约 1.1 MB](https://github.com/TNTboomer/WeChat-Desk/raw/refs/heads/main/WeChat-Desk-macOS-arm64.zip) · [完整源码 ZIP](https://github.com/TNTboomer/WeChat-Desk/raw/refs/heads/main/WeChat-Desk-source.zip)

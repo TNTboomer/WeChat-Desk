@@ -63,6 +63,7 @@ import UniformTypeIdentifiers
         message = text
         log.insert(Date().formatted(date:.omitted,time:.standard)+"   "+text, at:0)
         if log.count > 35 { log.removeLast() }
+        DeskLog.append("status", message: text)
     }
     func tick() {
         let now = Date()
@@ -195,13 +196,14 @@ import UniformTypeIdentifiers
     }
     @Published var exporting = false
     @Published var exportResult = ""
-    func exportBackup(label:String, contacts:Bool, filter:String, source:URL, expected:[String] = []) {
+    func exportBackup(label:String, contacts:Bool, filter:String, source:URL, expected:[String] = [], bundleId:String = "") {
         guard !exporting, let script=Bundle.main.url(forResource:"snapshot",withExtension:"py") else { return }
         let output=NSSavePanel()
         output.nameFieldStringValue="Archive-\(Int(Date().timeIntervalSince1970)).jsonl"
         output.prompt="导出到新文件"
         guard output.runModal() == .OK, let file=output.url else { return }
-        let baseArgs=["-I","-B",script.path,source.path,"--source="+label,"--output="+file.path,"--group="+filter] + (contacts ? ["--contacts"] : [])
+        var baseArgs=["-I","-B",script.path,source.path,"--source="+label,"--output="+file.path,"--group="+filter,"--write-manifest","--log-file="+DeskLog.fileURL.path] + (contacts ? ["--contacts"] : [])
+        if !bundleId.isEmpty { baseArgs.append("--bundle-id="+bundleId) }
         let args=baseArgs + expected.map { "--expect-source="+$0 }
         exporting=true
         exportResult="正在只读解析备份…"

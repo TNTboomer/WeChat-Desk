@@ -4,7 +4,11 @@ cd "$(dirname "$0")/.."
 mkdir -p .build/cache
 xcrun swiftc -module-cache-path "$PWD/.build/cache" Sources/Client.swift Tests/ClientTests.swift -o .build/client-tests
 .build/client-tests "$@"
-PYTHONPATH=scripts /usr/bin/python3 -B -m unittest discover -s Tests
-node --test Tests/view.cjs
+PYTHONPATH=scripts /usr/bin/python3 -B -m unittest discover -s Tests -v
+if command -v node >/dev/null 2>&1; then
+  node --test Tests/view.cjs
+else
+  echo "SKIP: node not found; skipped Tests/view.cjs"
+fi
 xcrun swiftc -module-cache-path "$PWD/.build/cache" Sources/Backup.swift Tests/BackupTests.swift -o .build/backup-tests
 .build/backup-tests

@@ -13,6 +13,8 @@ struct ArchivePane: View {
     @State private var status = ""
     @State private var loading = false
     @State private var token = UUID()
+    @State private var auditRows = [SourceRecord]()
+    @State private var auditNote = ""
 
     var sourceLabels: [String] {
         guard let client else { return [] }
@@ -71,6 +73,24 @@ struct ArchivePane: View {
         manual=sources.contains(where:{ $0.id == src.id }) ? nil : src
         read(src)
     }
+    func scanContainers() {
+        guard let cli = Bundle.main.url(forResource: "desk_cli", withExtension: "py") else {
+            auditNote = "缺少多容器检查脚本，请重新构建应用。"; return
+        }
+        auditNote = "正在检查各容器来源与逐库密钥状态…"
+        Task {
+            let result = await Task.detached(priority: .utility) {
+                Result { try SourceInspector.scan(cliScript: cli, logFile: DeskLog.fileURL) }
+            }.value
+            switch result {
+            case .success(let items):
+                auditRows = items
+                auditNote = items.isEmpty ? "未发现容器中的 4.x 消息分库。" : "发现 \(items.count) 个容器账号来源（逐账号独立校验，无全局就绪误报）。"
+            case .failure(let err):
+                auditNote = err.localizedDescription
+            }
+        }
+    }
     var body: some View {
         VStack(alignment:.leading,spacing:16) {
             HStack {
@@ -114,6 +134,23 @@ struct ArchivePane: View {
                     .foregroundStyle(.secondary)
             }
             Button("在浏览器中离线筛选文件…") { desk.openArchive() }
+            Divider()
+            HStack {
+                Text("多容器来源与密钥审计").font(.headline)
+                Spacer()
+                Button("检查容器来源") { scanContainers() }
+            }
+            if !auditNote.isEmpty { Text(auditNote).font(.caption).foregroundStyle(.secondary) }
+            ForEach(auditRows) { item in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(item.bundleId) / \(item.accountId)").font(.subheadline.bold())
+                        Text("source_id: \(item.sourceId) · 数字分库 \(item.shardCount) · 辅助库 \(item.auxDbCount)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(item.keyAudit.displayLabel).font(.caption).foregroundStyle(item.keyAudit.overallStatus == "ready" ? .teal : .orange)
+                }.padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            }
             if loading { ProgressView("读取中…") }
             if let chosen, chosen.issue == nil {
                 Divider()
@@ -127,7 +164,7 @@ struct ArchivePane: View {
                     if !rows.isEmpty {
                         Button("清除预览") { clear() }
                         Button("导出全部匹配文本…") {
-                            desk.exportBackup(label:client?.name ?? chosen.name,contacts:contacts,filter:filter,source:chosen.url,expected:sourceLabels)
+                            desk.exportBackup(label:client?.name ?? chosen.name,contacts:contacts,filter:filter,source:chosen.url,expected:sourceLabels,bundleId:client?.bundle ?? "")
                         }.disabled(desk.exporting)
                     }
                 }
