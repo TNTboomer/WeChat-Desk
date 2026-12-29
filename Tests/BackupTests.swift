@@ -18,6 +18,21 @@ import Foundation
         let backups=Backup.scan(temp)
         precondition(backups.count==2 && backups[0].issue==nil && backups[1].issue != nil)
         print("Independent source detection OK")
+        let script=URL(fileURLWithPath:FileManager.default.currentDirectoryPath).appendingPathComponent("scripts/snapshot.py")
+        let sample=temp.appendingPathComponent("records.jsonl")
+        let content=#"{"source":"Second","group":"合成群","time":"2026-12-27T13:00:00+08:00","text":"模拟记录"}"#
+        try Data(content.utf8).write(to:sample)
+        let file=Backup.inspect(sample)
+        precondition(file.issue == nil && file.isArchive)
+        let result=try Reader.recent(file,filter:"合成",contacts:false,script:script,expected:["Second"])
+        precondition(result.count == 1 && result[0].text == "模拟记录")
+        do {
+            _ = try Reader.recent(file,filter:"",contacts:true,script:script,expected:["First"])
+            fatalError("Wrong client accepted")
+        } catch {
+            precondition(error.localizedDescription.contains("标签"))
+        }
+        print("Archive preview and client mismatch OK")
         if let arg=CommandLine.arguments.dropFirst().first {
             for item in Backup.scan() {
                 if item.issue != nil { print("Missing database");continue }

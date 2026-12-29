@@ -19,6 +19,24 @@ import UniformTypeIdentifiers
     @AppStorage("daily") var daily = false
     @AppStorage("minute") var minute = 540
     @AppStorage("checkedDay") private var checkedDay = ""
+    @Published var backupPaths = UserDefaults.standard.dictionary(forKey:"clientBackupPaths") as? [String:String] ?? [:] {
+        didSet { UserDefaults.standard.set(backupPaths,forKey:"clientBackupPaths") }
+    }
+    func chooseBackup(for client:Client) {
+        let panel=NSOpenPanel()
+        panel.title="选择 "+client.name+" 的独立备份或导出文件"
+        panel.directoryURL=Backup.base
+        panel.canChooseDirectories=true
+        panel.canChooseFiles=true
+        guard panel.runModal() == .OK, let url=panel.url else { return }
+        let source=Backup.inspect(url)
+        if let issue=source.issue { note(issue); return }
+        guard !backupPaths.contains(where:{ $0.key != client.id && $0.value == source.id }) else {
+            note("该来源已绑定其他客户端。"); return
+        }
+        backupPaths[client.id]=source.id
+        note("已保存 "+client.name+" 的记录来源")
+    }
     private let defaults = UserDefaults.standard
     private var started = false
     private var ticker: Timer?
@@ -108,6 +126,7 @@ import UniformTypeIdentifiers
         refresh()
     }
     func remove(_ c:Client) {
+        backupPaths.removeValue(forKey:c.id)
         clients.removeAll { $0.id == c.id }
         checks[c.id] = nil
         note("已从列表移除，磁盘上的应用保持不变。")
@@ -176,13 +195,14 @@ import UniformTypeIdentifiers
     }
     @Published var exporting = false
     @Published var exportResult = ""
-    func exportBackup(label:String, contacts:Bool, filter:String, source:URL) {
+    func exportBackup(label:String, contacts:Bool, filter:String, source:URL, expected:[String] = []) {
         guard !exporting, let script=Bundle.main.url(forResource:"snapshot",withExtension:"py") else { return }
         let output=NSSavePanel()
         output.nameFieldStringValue="Archive-\(Int(Date().timeIntervalSince1970)).jsonl"
         output.prompt="导出到新文件"
         guard output.runModal() == .OK, let file=output.url else { return }
-        let args=["-I","-B",script.path,source.path,"--source="+label,"--output="+file.path,"--group="+filter] + (contacts ? ["--contacts"] : [])
+        let baseArgs=["-I","-B",script.path,source.path,"--source="+label,"--output="+file.path,"--group="+filter] + (contacts ? ["--contacts"] : [])
+        let args=baseArgs + expected.map { "--expect-source="+$0 }
         exporting=true
         exportResult="正在只读解析备份…"
         Task {

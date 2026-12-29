@@ -5,6 +5,8 @@ struct Backup: Identifiable, Equatable, Sendable {
     let issue: String?
     var id: String { url.path }
     var name: String { url.lastPathComponent }
+    var isArchive: Bool { Self.formats.contains(url.pathExtension.lowercased()) && !url.hasDirectoryPath }
+    static let formats = ["jsonl","ndjson","csv","json"]
     static var base: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".wechat_exporter/decrypted")
     }
@@ -18,7 +20,20 @@ struct Backup: Identifiable, Equatable, Sendable {
         }
     }
     static func inspect(_ url: URL) -> Backup {
+        if (try? url.resourceValues(forKeys:[.isSymbolicLinkKey]))?.isSymbolicLink == true {
+            return Backup(url:url, issue:"请直接选择原始备份，不要使用符号链接。")
+        }
         let root = url.standardizedFileURL.resolvingSymlinksInPath()
+        let fm = FileManager.default
+        var folder: ObjCBool = false
+        guard fm.fileExists(atPath:root.path,isDirectory:&folder) else {
+            return Backup(url:root,issue:"来源已移动或不可访问，请重新选择。")
+        }
+        if !folder.boolValue {
+            let allowed = formats.contains(root.pathExtension.lowercased()) &&
+                (try? root.resourceValues(forKeys:[.isRegularFileKey]))?.isRegularFile == true
+            return Backup(url:root,issue:allowed ? nil : "请选择 CSV、JSON、JSONL 文件或静态备份目录。")
+        }
         func exists(_ p:String) -> Bool { FileManager.default.fileExists(atPath: root.appendingPathComponent(p).path) }
         let flat = exists("contact.db") && exists("message_0.db")
         let nested = exists("contact/contact.db") && exists("message/message_0.db")
@@ -32,16 +47,18 @@ struct Backup: Identifiable, Equatable, Sendable {
 }
 
 struct Entry: Decodable, Sendable {
+    let source: String?
     let group: String
     let time: String
     let text: String
 }
 
 enum Reader {
-    static func recent(_ source: Backup, filter:String, contacts:Bool, script:URL) throws -> [Entry] {
+    static func recent(_ source: Backup, filter:String, contacts:Bool, script:URL, expected:[String] = []) throws -> [Entry] {
         let task = Process(), pipe = Pipe()
         task.executableURL = URL(fileURLWithPath:"/usr/bin/python3")
         task.arguments = ["-I","-B",script.path,source.url.path,"--source=preview","--recent","--group="+filter] + (contacts ? ["--contacts"] : [])
+        task.arguments = (task.arguments ?? []) + expected.map { "--expect-source="+$0 }
         task.standardOutput=pipe
         task.standardError=pipe
         try task.run()

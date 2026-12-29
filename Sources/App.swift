@@ -50,6 +50,7 @@ enum Page: String, CaseIterable, Identifiable {
 struct Home: View {
     @EnvironmentObject var desk: Desk
     @State private var page: Page? = .clients
+    @State private var readingClient: Client?
     @State private var confirm: Client?
     @State private var rename: Client?
     @State private var label = ""
@@ -72,7 +73,7 @@ struct Home: View {
                         switch page ?? .clients {
                         case .clients: clientsPage
                         case .automation: automation
-                        case .archive: ArchivePane()
+                        case .archive: ArchivePane(client:readingClient).id(readingClient?.id)
                         case .history: history
                         }
                     }.padding(24).frame(maxWidth:840,alignment:.leading).frame(maxWidth:.infinity)
@@ -137,11 +138,11 @@ struct Home: View {
             HStack {
                 VStack(alignment:.leading,spacing:5) {
                     Text("读取聊天记录").font(.headline)
-                    Text("自动查找本机备份，查看最近 50 条文本或导出全部匹配记录。")
+                    Text("按客户端绑定备份或导出文件，查看最近 50 条文本或导出全部匹配记录。")
                         .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
                 Spacer()
-                Button("查看备份") { page = .archive }
+                Button("查看备份") { readingClient=nil; page = .archive }
             }.padding(14).background(.quaternary,in:RoundedRectangle(cornerRadius:12))
             HStack {
                 Text("已添加的应用").font(.headline)
@@ -180,8 +181,13 @@ struct Home: View {
                 }.font(.caption).help(record.signer)
             }
             Spacer()
+            Button("记录") {
+                if desk.backupPaths[c.id] == nil { desk.chooseBackup(for:c) }
+                if desk.backupPaths[c.id] != nil { readingClient=c; page = .archive }
+            }.disabled(desk.exporting)
             Button(running ? "切换" : "启动") { desk.launch([c]) }.disabled(desk.busy)
             Menu {
+                Button("选择记录文件或备份目录…") { desk.chooseBackup(for:c) }
                 Button("设置备注…") { label=c.name; rename=c }
                 Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([c.url]) }
                 if running { Button("请求新实例…") { confirm=c } }

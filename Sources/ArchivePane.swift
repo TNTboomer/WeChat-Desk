@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 
 struct ArchivePane: View {
+    let client: Client?
     @EnvironmentObject var desk: Desk
     @State private var sources = Backup.scan()
     @State private var manual: Backup?
@@ -13,6 +14,15 @@ struct ArchivePane: View {
     @State private var loading = false
     @State private var token = UUID()
 
+    var sourceLabels: [String] {
+        guard let client else { return [] }
+        return [client.bundle, client.url.deletingPathExtension().lastPathComponent, client.name]
+    }
+    var visibleSources: [Backup] {
+        guard let client else { return sources + (manual.map { [$0] } ?? []) }
+        guard let path=desk.backupPaths[client.id] else { return [] }
+        return [Backup.inspect(URL(fileURLWithPath:path))]
+    }
     func clear() {
         token=UUID()
         chosen=nil
@@ -30,17 +40,22 @@ struct ArchivePane: View {
         }
         if let issue=src.issue { status=issue; return }
         loading=true
-        let term=filter, all=contacts
+        let term=filter, all=contacts, labels=sourceLabels
         Task {
             let result=await Task.detached(priority:.userInitiated) {
-                Result { try Reader.recent(src, filter:term,contacts:all,script:script) }
+                Result { try Reader.recent(src, filter:term,contacts:all,script:script,expected:labels) }
             }.value
             guard token==current else { return }
             loading=false
             switch result {
             case .success(let messages):
                 rows=messages
-                status=messages.isEmpty ? "没有匹配的文本。" : "最近 \(messages.count) 条文本 · 北京时间"
+                if let last=messages.first {
+                    let stamp=String(last.time.prefix(19)).replacingOccurrences(of:"T",with:" ")
+                    status="预览 \(messages.count) 条 · 最新 \(stamp) 北京时间"
+                } else {
+                    status=term.isEmpty ? "未读到文本，请检查消息类型和导出范围。" : "没有匹配的会话文本，请检查筛选词。"
+                }
             case .failure(let error):
                 status=error.localizedDescription
             }
@@ -49,8 +64,8 @@ struct ArchivePane: View {
     func choose() {
         let panel=NSOpenPanel()
         panel.canChooseDirectories=true
-        panel.canChooseFiles=false
-        panel.prompt="读取此目录"
+        panel.canChooseFiles=true
+        panel.prompt="读取记录"
         guard panel.runModal() == .OK, let url=panel.url else { return }
         let src=Backup.inspect(url)
         manual=sources.contains(where:{ $0.id == src.id }) ? nil : src
@@ -59,43 +74,60 @@ struct ArchivePane: View {
     var body: some View {
         VStack(alignment:.leading,spacing:16) {
             HStack {
-                Text("读取聊天记录").font(.title.bold())
+                Text(client.map { $0.name+" 的记录" } ?? "读取聊天记录").font(.title.bold())
                 Spacer()
-                Button("重新扫描") { clear(); manual=nil; sources=Backup.scan() }
-                Button("选择其他目录…") { choose() }
+                Button(client == nil ? "重新扫描" : "刷新记录") {
+                    if client != nil, let src=visibleSources.first { read(src) }
+                    else { clear(); manual=nil; sources=Backup.scan() }
+                }.disabled(loading || desk.exporting)
+                if let client { Button("更换来源…") {
+                    clear()
+                    desk.chooseBackup(for:client)
+                    if let src=visibleSources.first { read(src) }
+                }.disabled(loading || desk.exporting) }
+                else { Button("选择文件或目录…") { choose() } }
             }
-            Text("列表来自 wechat-exporter 的本地备份。每次只读一个目录，按备份中的消息时间排序。点击读取后才会显示正文。").foregroundStyle(.secondary)
+            Text("仅显示本机备份或导出文件中的文本，不代表微信实时记录。").foregroundStyle(.secondary)
             HStack {
                 TextField("按会话名称或备注筛选",text:$filter).textFieldStyle(.roundedBorder)
-                Toggle("包含非群会话",isOn:$contacts)
+                if chosen?.isArchive != true && !(client != nil && visibleSources.first?.isArchive == true) {
+                    Toggle("包含非群会话",isOn:$contacts)
+                }
             }
-            if sources.isEmpty && manual == nil {
+            if visibleSources.isEmpty {
                 Text("没有发现备份。请选择含 contact.db 和 message_0.db 的可读目录，或打开已有的 CSV、JSON、JSONL 文件。")
             }
-            ForEach(sources + (manual.map { [$0] } ?? [])) { src in
+            ForEach(visibleSources) { src in
                 HStack {
-                    Image(systemName:src.issue == nil ? "folder.fill" : "folder.badge.questionmark").foregroundStyle(.teal)
+                    Image(systemName:src.issue == nil ? (src.isArchive ? "doc.text" : "folder.fill") : "folder.badge.questionmark").foregroundStyle(.teal)
                     VStack(alignment:.leading) {
                         Text(src.name).font(.headline).lineLimit(1).truncationMode(.middle).help(src.url.path)
-                        Text(src.issue ?? (chosen == src ? "当前来源" : "检测到备份文件")).font(.caption).foregroundStyle(.secondary)
+                        Text(src.issue ?? (src.isArchive ? "独立导出文件 · 按文件内来源标签核对" : "静态备份 · 账号归属需自行确认")).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button("读取记录") { read(src) }
                         .buttonStyle(.borderedProminent).disabled(src.issue != nil || loading || desk.exporting)
                 }.padding(13).background(.quaternary,in:RoundedRectangle(cornerRadius:12))
             }
-            Button("打开已有的 CSV、JSON 或 JSONL 文件…") { desk.openArchive() }
+            if client != nil && visibleSources.first?.issue != nil {
+                Text("当前来源没有可读备份，不代表没有聊天。请点「更换来源」选择本账号已导出的文件。")
+                    .foregroundStyle(.secondary)
+            }
+            Button("在浏览器中离线筛选文件…") { desk.openArchive() }
             if loading { ProgressView("读取中…") }
-            if let chosen {
+            if let chosen, chosen.issue == nil {
                 Divider()
                 Text(chosen.name).font(.headline).textSelection(.enabled)
+                if chosen.isArchive, let source=rows.first?.source, !source.isEmpty {
+                    Text("文件标注来源："+source).font(.caption).foregroundStyle(.secondary)
+                }
                 HStack {
                     Text(status).foregroundStyle(.secondary)
                     Spacer()
                     if !rows.isEmpty {
                         Button("清除预览") { clear() }
                         Button("导出全部匹配文本…") {
-                            desk.exportBackup(label:chosen.name,contacts:contacts,filter:filter,source:chosen.url)
+                            desk.exportBackup(label:client?.name ?? chosen.name,contacts:contacts,filter:filter,source:chosen.url,expected:sourceLabels)
                         }.disabled(desk.exporting)
                     }
                 }
@@ -112,7 +144,9 @@ struct ArchivePane: View {
                     Divider()
                 }
             }
-        }.onChange(of:filter) { _ in clear() }
+        }.onAppear { if client != nil, let src=visibleSources.first { read(src) } }
+        .onChange(of:filter) { _ in clear() }
+        .onSubmit { if let src=visibleSources.first, visibleSources.count==1, !desk.exporting { read(src) } }
         .onChange(of:contacts) { _ in clear() }
         .onDisappear { clear() }
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.willCloseNotification)) { note in
