@@ -4,14 +4,13 @@ macOS 上的微信多客户端启动器和聊天备份阅读器。适合已经�
 
 ## 版本与更新日志
 
-当前源码版本为 **0.3.0**，完整变更见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/UPGRADE-0.3.md](docs/UPGRADE-0.3.md)。
+当前源码版本为 **0.4.0**，完整变更见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/UPGRADE-0.3.md](docs/UPGRADE-0.3.md)。
 
-0.3.0 新增：
-- 跨容器 `source_id` 唯一身份绑定与多 PID 运行客户端映射（`scripts/source_registry.py`）
-- 按 `source_id` + `salt` 严格隔离的独立密钥库与逐分库审计（`scripts/keystore.py`）
-- 只读 SQLCipher 解密桥、隔离缓存与结构化错误码（`scripts/sqlcipher_bridge.py`）
-- 按目标 PID 精确附加的 LLDB 口令捕获助手（`scripts/lldb_capture_pid.py`）
-- 导出配套 `.manifest.json`（来源指纹、分库哈希、时间范围、未覆盖原因、哈希链）与元数据 JSONL 运行日志（`scripts/snapshot.py`、`scripts/desk_cli.py`）
+0.4.0 已形成一体化 macOS 桌面工具箱（`WeChat Desk.app`）：
+- **客户端**：多签名多微信一键多开、签名核验、本机备注与定时启动
+- **解密中心**：`SQLCipher` / `LLDB` / `zstd` 实时检测，支持多签名多微信 & 同签名多账号的独立 `source_id` 管理、按目标 PID 安全抓取密钥、手动导入密钥（`keys.json` / 64 位口令）及一键解密
+- **聊天阅读**：应用内双列气泡预览、会话搜索/分类、关键词筛选，一键导出 **JSONL / CSV / TXT / HTML + `.manifest.json`**（含来源指纹、分库哈希、时间范围与消息哈希链）
+- **离线备份**：保留原有静态明文快照与 CSV/JSON/JSONL 归档阅档
 
 ## 下载 0.1.0
 

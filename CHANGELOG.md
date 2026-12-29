@@ -2,6 +2,24 @@
 
 All notable changes to WeChat Desk are documented here.
 
+## 0.4.0 - 2026-12-29
+
+### Added
+- **Unified macOS toolbox UI** (`Sources/DecryptPane.swift`, `Sources/ChatPane.swift`, `Sources/App.swift`):
+  - **解密中心**: live `SQLCipher` / `LLDB` / `zstd` dependency badges, per-container/per-account source cards (`source_id`, `bundle_id`, shard vs aux DB count, key status, isolated cache status), one-click **抓取密钥** (targeted single-client PID capture), **导入密钥** (`keys.json` or 64-hex passphrase), **一键解密**, and **一键解密全部**.
+  - **聊天阅读**: in-app dual-column reader bound strictly by `source_id`, searchable conversation list (All / Friends / Groups / Official), chat-bubble preview, keyword filter, and one-click **JSONL / CSV / TXT / HTML + `.manifest.json`** export.
+  - Preserves **客户端** (multi-launch), **离线备份** (static snapshot / archive reader), **自动运行** (login item & daily schedule), and **活动记录** (in-memory + Finder reveal for `app.jsonl`).
+- **Safe per-bundle key capture & import engine** (`scripts/key_setup.py`):
+  - Ad-hoc-signed user-directory readable copy per `bundle_id` (original `/Applications/WeChat*.app` untouched).
+  - Terminates only PIDs matching the target `bundle_id`; attaches LLDB strictly by PID.
+  - Derives and verifies keys independently for every account in that container (supports both multi-signature multi-WeChat and same-signature multi-account).
+- **Full conversation reader & multi-format exporter** (`scripts/chat_reader.py`) with Homebrew/system `libzstd` decompression and `Name2Id` sender resolution.
+- **Real SQLCipher 4.19 end-to-end dual-same-name regression test** (`Tests/test_dual_account.py::test_08_real_sqlcipher_dual_same_name_and_multiformat_export`).
+
+### Fixed
+- `scripts/sqlcipher_bridge.py`: decrypts from a private `0600` temporary copy opened with `SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE` so the original WeChat database is never modified or given `-wal`/`-shm` sidecars while SQLCipher 4.19 permits `ATTACH ... KEY ''`.
+- `scripts/test.sh`: prepends `/opt/homebrew/bin:/usr/local/bin` to `PATH` so `Tests/view.cjs` executes automatically under Node.
+
 ## 0.3.0 - 2026-12-29
 
 ### Added

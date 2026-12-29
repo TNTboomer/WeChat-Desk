@@ -368,6 +368,101 @@ class DualAccountRegressionTests(unittest.TestCase):
         self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["text"], "CLI_FROM_B")
         self.assertTrue(Path(exp_data["manifest"]).is_file())
 
+    def test_08_real_sqlcipher_dual_same_name_and_multiformat_export(self) -> None:
+        import ctypes
+        try:
+            lib_path = sqlcipher_bridge.find_sqlcipher_library()
+        except sr.DeskError:
+            self.skipTest("libsqlcipher not available on this host")
+
+        cipher = sqlcipher_bridge.SqlCipherLib(lib_path)
+
+        def write_enc_v4(bundle_id: str, raw_key: str, text_body: str, svr_id: str, ts: int, contact_name: str) -> None:
+            acct_dir = self.home / "Library" / "Containers" / bundle_id / "Data" / "Documents" / "xwechat_files" / SAME_ACCOUNT
+            msg_dir = acct_dir / "db_storage" / "message"
+            contact_dir = acct_dir / "db_storage" / "contact"
+            msg_dir.mkdir(parents=True, exist_ok=True)
+            contact_dir.mkdir(parents=True, exist_ok=True)
+
+            tbl = "Msg_" + _md5(FRIEND)
+            msg_path = msg_dir / "message_0.db"
+            db = ctypes.c_void_p()
+            assert cipher.open_v2(str(msg_path).encode("utf-8"), ctypes.byref(db), 6, None) == 0
+            assert cipher._exec(db, f'PRAGMA key = "x\'{raw_key}\'"') == 0
+            for stmt in sqlcipher_bridge.SQLCIPHER_PRAGMAS["v4"]:
+                assert cipher._exec(db, stmt) == 0
+            assert cipher._exec(
+                db,
+                f'CREATE TABLE "{tbl}" (local_id INTEGER PRIMARY KEY, server_id TEXT, '
+                "local_type INTEGER, create_time INTEGER, real_sender_id INTEGER, "
+                "message_content TEXT, WCDB_CT_message_content INTEGER, status INTEGER); "
+                "CREATE TABLE Name2Id (user_name TEXT); "
+                f"INSERT INTO Name2Id (rowid, user_name) VALUES (1, '{SAME_ACCOUNT}'), (2, '{FRIEND}'); "
+                f"INSERT INTO \"{tbl}\" VALUES (1, '{svr_id}', 1, {ts}, 2, '{text_body}', 0, 0);",
+            ) == 0
+            cipher.close(db)
+
+            c_path = contact_dir / "contact.db"
+            db = ctypes.c_void_p()
+            assert cipher.open_v2(str(c_path).encode("utf-8"), ctypes.byref(db), 6, None) == 0
+            assert cipher._exec(db, f'PRAGMA key = "x\'{raw_key}\'"') == 0
+            for stmt in sqlcipher_bridge.SQLCIPHER_PRAGMAS["v4"]:
+                assert cipher._exec(db, stmt) == 0
+            assert cipher._exec(
+                db,
+                "CREATE TABLE contact (username TEXT, nick_name TEXT, remark TEXT, alias TEXT); "
+                f"INSERT INTO contact VALUES ('{FRIEND}', '{contact_name}', '', '');",
+            ) == 0
+            cipher.close(db)
+
+        write_enc_v4(DEFAULT_BUNDLE, KEY_A, "ENC_FROM_A", "enc_a_1", 1734250000, "Alice-A")
+        write_enc_v4(SECOND_BUNDLE, KEY_B, "ENC_FROM_B", "enc_b_1", 1735121542, "Alice-B")
+
+        sources = {s.bundle_id: s for s in sr.discover_sources(home=self.home)}
+        src_a, src_b = sources[DEFAULT_BUNDLE], sources[SECOND_BUNDLE]
+
+        # Store each account's own salts in its isolated keystore.
+        for src, raw_key in ((src_a, KEY_A), (src_b, KEY_B)):
+            smap = {d.salt_hex: raw_key for d in src.all_db_files if d.salt_hex}
+            keystore.save_source_keys(self.store_root, src, smap)
+
+        # Wrong key on B must fail with KEY_WRONG.
+        bad_store = self.home / "bad_keys"
+        wrong_smap = {d.salt_hex: KEY_A for d in src_b.all_db_files if d.salt_hex}
+        keystore.save_source_keys(bad_store, src_b, wrong_smap)
+        with self.assertRaises(sr.DeskError) as ctx:
+            sqlcipher_bridge.decrypt_source_to_cache(src_b, bad_store, self.cache_root, library=lib_path)
+        self.assertEqual(ctx.exception.code, "KEY_WRONG")
+
+        # Real SQLCipher decrypt for both accounts succeeds cleanly into isolated cache dirs.
+        meta_a = sqlcipher_bridge.decrypt_source_to_cache(src_a, self.store_root, self.cache_root, library=lib_path)
+        meta_b = sqlcipher_bridge.decrypt_source_to_cache(src_b, self.store_root, self.cache_root, library=lib_path)
+        self.assertEqual((meta_a["shard_ok"], meta_b["shard_ok"]), (1, 1))
+        self.assertNotEqual(meta_a["cache_dir"], meta_b["cache_dir"])
+
+        # Multi-format export (jsonl, csv, txt, html + manifest) over real decrypted cache B.
+        import chat_reader
+        convs = chat_reader.list_conversations(Path(meta_b["cache_dir"]))
+        self.assertEqual(len(convs), 1)
+        self.assertEqual(convs[0]["display_name"], "Alice-B")
+
+        exp = chat_reader.export_multi(
+            Path(meta_b["cache_dir"]),
+            self.out_dir / "multi_b",
+            ["jsonl", "csv", "txt", "html"],
+            source_id=src_b.source_id,
+            bundle_id=src_b.bundle_id,
+            account_id=src_b.account_id,
+            usernames=[FRIEND],
+        )
+        self.assertEqual(exp["exported_count"], 1)
+        self.assertEqual({f["format"] for f in exp["files"]}, {"jsonl", "csv", "txt", "html"})
+        self.assertTrue(Path(exp["manifest"]).is_file())
+        for f in exp["files"]:
+            content = Path(f["path"]).read_text(encoding="utf-8-sig")
+            self.assertIn("ENC_FROM_B", content)
+            self.assertNotIn("ENC_FROM_A", content)
+
 
 if __name__ == "__main__":
     unittest.main()

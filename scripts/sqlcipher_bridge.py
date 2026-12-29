@@ -25,6 +25,9 @@ SQLITE_DONE = 101
 SQLITE_CORRUPT = 11
 SQLITE_NOTADB = 26
 SQLITE_OPEN_READONLY = 0x00000001
+SQLITE_OPEN_READWRITE = 0x00000002
+SQLITE_OPEN_CREATE = 0x00000004
+SQLITE_OPEN_URI = 0x00000040
 
 SQLCIPHER_PRAGMAS: Dict[str, List[str]] = {
     "v3": [
@@ -120,15 +123,34 @@ class SqlCipherLib:
         *,
         is_raw: bool,
     ) -> None:
-        db = ctypes.c_void_p()
-        rc = self.open_v2(os.fsencode(str(src_path)), ctypes.byref(db), SQLITE_OPEN_READONLY, None)
-        if rc != SQLITE_OK or not db:
-            raise DeskError(
-                "DB_UNREADABLE",
-                f"无法以只读模式打开数据库: {src_path.name} (code={rc})",
-                {"path": str(src_path), "sqlite_code": rc},
-            )
+        # Work on a private temp copy so the original WeChat file is strictly read-only
+        # (no -wal/-shm sidecars can ever be created next to WeChat's DB) while SQLCipher
+        # still permits ATTACH ... KEY '' on the temp connection.
+        work_fd, work_copy = tempfile.mkstemp(prefix=f".src-{src_path.name}-", suffix=".db")
         try:
+            os.chmod(work_copy, 0o600)
+            with os.fdopen(work_fd, "wb") as dst, src_path.open("rb") as src:
+                while True:
+                    chunk = src.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+        except Exception:
+            try:
+                os.unlink(work_copy)
+            except OSError:
+                pass
+            raise
+
+        db = ctypes.c_void_p()
+        try:
+            rc = self.open_v2(os.fsencode(work_copy), ctypes.byref(db), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, None)
+            if rc != SQLITE_OK or not db:
+                raise DeskError(
+                    "DB_UNREADABLE",
+                    f"无法打开数据库临时副本: {src_path.name} (code={rc})",
+                    {"path": str(src_path), "sqlite_code": rc},
+                )
             if is_raw:
                 key_rc = self._exec(db, f'PRAGMA key = "{key_material}"')
             else:
@@ -190,7 +212,12 @@ class SqlCipherLib:
                     pass
                 raise
         finally:
-            self.close(db)
+            if db:
+                self.close(db)
+            try:
+                os.unlink(work_copy)
+            except OSError:
+                pass
 
 
 def _message_time_bounds(plain_db: Path) -> Dict[str, Optional[int]]:

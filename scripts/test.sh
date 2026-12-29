@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 mkdir -p .build/cache
 xcrun swiftc -module-cache-path "$PWD/.build/cache" Sources/Client.swift Tests/ClientTests.swift -o .build/client-tests
 .build/client-tests "$@"

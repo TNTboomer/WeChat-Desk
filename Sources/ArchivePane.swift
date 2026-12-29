@@ -74,13 +74,10 @@ struct ArchivePane: View {
         read(src)
     }
     func scanContainers() {
-        guard let cli = Bundle.main.url(forResource: "desk_cli", withExtension: "py") else {
-            auditNote = "缺少多容器检查脚本，请重新构建应用。"; return
-        }
         auditNote = "正在检查各容器来源与逐库密钥状态…"
         Task {
             let result = await Task.detached(priority: .utility) {
-                Result { try SourceInspector.scan(cliScript: cli, logFile: DeskLog.fileURL) }
+                Result { try SourceInspector.scan().0 }
             }.value
             switch result {
             case .success(let items):

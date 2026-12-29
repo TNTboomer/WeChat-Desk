@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Unified JSON CLI for WeChat Desk multi-container discovery, key audit, and decryption."""
+"""Unified JSON CLI for WeChat Desk 0.4.0 — multi-container discovery, key capture/import,
+SQLCipher decryption, conversation reading, and multi-format export.
+"""
 from __future__ import annotations
 
 import argparse
@@ -8,12 +10,14 @@ import json
 import os
 from pathlib import Path
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+import chat_reader  # noqa: E402
+import key_setup  # noqa: E402
 import keystore  # noqa: E402
 import snapshot  # noqa: E402
 import source_registry as sr  # noqa: E402
@@ -30,15 +34,48 @@ def _load_sources(args: argparse.Namespace) -> List[sr.AccountSource]:
     return sr.discover_sources(home=args.home, bundles=bundles)
 
 
+def _cache_summary(cache_root: Path, source_id: str) -> Dict[str, Any]:
+    cdir = keystore.cache_dir_for_source(cache_root, source_id)
+    meta_file = cdir / "cache_meta.json"
+    ready = (cdir / "contact.db").is_file() and (cdir / "message_0.db").is_file()
+    summary: Dict[str, Any] = {
+        "cache_dir": str(cdir),
+        "ready": ready,
+        "shard_ok": 0,
+        "shard_failed": 0,
+        "latest_time_iso": None,
+    }
+    if meta_file.is_file():
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            summary["shard_ok"] = int(meta.get("shard_ok") or 0)
+            summary["shard_failed"] = int(meta.get("shard_failed") or 0)
+            max_unix: Optional[int] = None
+            for f in meta.get("files") or []:
+                ts = f.get("max_time_unix")
+                if isinstance(ts, int):
+                    max_unix = ts if max_unix is None else max(max_unix, ts)
+            if max_unix is not None:
+                summary["latest_time_iso"] = dt.datetime.fromtimestamp(max_unix, chat_reader.TZ).isoformat()
+        except (OSError, ValueError):
+            pass
+    return summary
+
+
+def cmd_env(args: argparse.Namespace) -> int:
+    return _emit({"ok": True, "env": key_setup.check_environment()})
+
+
 def cmd_sources(args: argparse.Namespace) -> int:
     store_root = Path(args.keystore_root) if args.keystore_root else keystore.default_keystore_root()
+    cache_root = Path(args.cache_root) if args.cache_root else keystore.default_cache_root()
     sources = _load_sources(args)
     items = []
     for src in sources:
         audit = keystore.audit_source_keys(src, store_root)
-        items.append({**src.to_dict(), "key_audit": audit})
+        items.append({**src.to_dict(), "key_audit": audit, "cache": _cache_summary(cache_root, src.source_id)})
     snapshot.append_log(args.log_file, "sources_scanned", count=len(items))
-    return _emit({"ok": True, "count": len(items), "sources": items})
+    return _emit({"ok": True, "count": len(items), "sources": items, "env": key_setup.check_environment()})
 
 
 def cmd_running(args: argparse.Namespace) -> int:
@@ -50,33 +87,55 @@ def cmd_running(args: argparse.Namespace) -> int:
 def cmd_audit(args: argparse.Namespace) -> int:
     store_root = Path(args.keystore_root) if args.keystore_root else keystore.default_keystore_root()
     sources = _load_sources(args)
-    selected = sr.resolve_source(
-        sources,
-        source_id=args.source_id,
-        account_id=args.account_id,
-        bundle_id=args.bundle_id,
-    )
+    selected = sr.resolve_source(sources, source_id=args.source_id, account_id=args.account_id, bundle_id=args.bundle_id)
     audit = keystore.audit_source_keys(selected, store_root)
     snapshot.append_log(args.log_file, "source_audited", source_id=selected.source_id, status=audit["overall_status"])
     return _emit({"ok": True, "audit": audit})
+
+
+def cmd_capture_key(args: argparse.Namespace) -> int:
+    store_root = Path(args.keystore_root) if args.keystore_root else keystore.default_keystore_root()
+    readable_root = Path(args.readable_root) if args.readable_root else None
+    progress_lines: List[str] = []
+
+    def log_cb(msg: str) -> None:
+        progress_lines.append(msg)
+        snapshot.append_log(args.log_file, "key_capture_progress", bundle_id=args.bundle_id, message=msg)
+
+    result = key_setup.capture_keys_for_bundle(
+        args.bundle_id,
+        Path(args.app_path),
+        home=Path(args.home) if args.home else None,
+        store_root=store_root,
+        readable_root=readable_root,
+        library=args.library,
+        timeout=args.timeout,
+        progress=log_cb,
+    )
+    snapshot.append_log(args.log_file, "key_captured", bundle_id=args.bundle_id, accounts=len(result["accounts"]))
+    return _emit({"ok": True, **result, "progress": progress_lines})
+
+
+def cmd_import_key(args: argparse.Namespace) -> int:
+    store_root = Path(args.keystore_root) if args.keystore_root else keystore.default_keystore_root()
+    sources = _load_sources(args)
+    selected = sr.resolve_source(sources, source_id=args.source_id, account_id=args.account_id, bundle_id=args.bundle_id)
+    if args.passphrase_hex:
+        res = key_setup.import_passphrase_for_source(selected, args.passphrase_hex, store_root, library=args.library)
+    elif args.keys_json:
+        res = key_setup.import_keys_json_for_source(selected, Path(args.keys_json), store_root, library=args.library)
+    else:
+        raise sr.DeskError("KEY_INVALID_FORMAT", "请提供 --passphrase-hex 或 --keys-json。")
+    snapshot.append_log(args.log_file, "key_imported", source_id=selected.source_id, verified=res.get("verified_count", 0))
+    return _emit({"ok": True, "result": res})
 
 
 def cmd_decrypt(args: argparse.Namespace) -> int:
     store_root = Path(args.keystore_root) if args.keystore_root else keystore.default_keystore_root()
     cache_root = Path(args.cache_root) if args.cache_root else keystore.default_cache_root()
     sources = _load_sources(args)
-    selected = sr.resolve_source(
-        sources,
-        source_id=args.source_id,
-        account_id=args.account_id,
-        bundle_id=args.bundle_id,
-    )
-    meta = sqlcipher_bridge.decrypt_source_to_cache(
-        selected,
-        store_root,
-        cache_root,
-        library=args.library,
-    )
+    selected = sr.resolve_source(sources, source_id=args.source_id, account_id=args.account_id, bundle_id=args.bundle_id)
+    meta = sqlcipher_bridge.decrypt_source_to_cache(selected, store_root, cache_root, library=args.library)
     snapshot.append_log(
         args.log_file,
         "source_decrypted",
@@ -88,14 +147,88 @@ def cmd_decrypt(args: argparse.Namespace) -> int:
     return _emit({"ok": True, "cache": meta})
 
 
+def cmd_decrypt_all(args: argparse.Namespace) -> int:
+    store_root = Path(args.keystore_root) if args.keystore_root else keystore.default_keystore_root()
+    cache_root = Path(args.cache_root) if args.cache_root else keystore.default_cache_root()
+    sources = _load_sources(args)
+    results = []
+    for src in sources:
+        try:
+            meta = sqlcipher_bridge.decrypt_source_to_cache(src, store_root, cache_root, library=args.library)
+            results.append({"source_id": src.source_id, "bundle_id": src.bundle_id, "account_id": src.account_id, "ok": True, "shard_ok": meta["shard_ok"], "cache_dir": meta["cache_dir"]})
+        except sr.DeskError as exc:
+            results.append({"source_id": src.source_id, "bundle_id": src.bundle_id, "account_id": src.account_id, "ok": False, "error": exc.to_dict()})
+    snapshot.append_log(args.log_file, "decrypt_all_completed", total=len(results), succeeded=sum(1 for r in results if r["ok"]))
+    return _emit({"ok": True, "results": results})
+
+
+def _resolve_cache_target(args: argparse.Namespace) -> Dict[str, str]:
+    cache_root = Path(args.cache_root) if args.cache_root else keystore.default_cache_root()
+    if args.cache_dir:
+        return {"cache_dir": str(Path(args.cache_dir)), "source_id": args.source_id or "", "bundle_id": args.bundle_id or "", "account_id": args.account_id or ""}
+    sources = _load_sources(args)
+    selected = sr.resolve_source(sources, source_id=args.source_id, account_id=args.account_id, bundle_id=args.bundle_id)
+    cdir = keystore.cache_dir_for_source(cache_root, selected.source_id)
+    return {"cache_dir": str(cdir), "source_id": selected.source_id, "bundle_id": selected.bundle_id, "account_id": selected.account_id}
+
+
+def cmd_conversations(args: argparse.Namespace) -> int:
+    target = _resolve_cache_target(args)
+    rows = chat_reader.list_conversations(Path(target["cache_dir"]), query=args.query, kind=args.kind)
+    return _emit({"ok": True, **target, "count": len(rows), "conversations": rows})
+
+
+def cmd_messages(args: argparse.Namespace) -> int:
+    target = _resolve_cache_target(args)
+    usernames = [args.username] if args.username else None
+    rows, _shards, duplicates = chat_reader.read_messages(
+        Path(target["cache_dir"]),
+        usernames=usernames,
+        source_id=target["source_id"],
+        bundle_id=target["bundle_id"],
+        account_id=target["account_id"],
+        query=args.query,
+        since=args.since,
+        until=args.until,
+        text_only=args.text_only,
+        limit=args.limit,
+        newest_first=args.newest_first,
+    )
+    return _emit({"ok": True, **target, "count": len(rows), "duplicates_removed": duplicates, "messages": rows})
+
+
+def cmd_export_multi(args: argparse.Namespace) -> int:
+    target = _resolve_cache_target(args)
+    formats = [f for f in args.formats.split(",") if f.strip()]
+    usernames = args.username if args.username else None
+    result = chat_reader.export_multi(
+        Path(target["cache_dir"]),
+        Path(args.output_dir),
+        formats,
+        source_id=target["source_id"],
+        bundle_id=target["bundle_id"],
+        account_id=target["account_id"],
+        usernames=usernames,
+        query=args.query,
+        since=args.since,
+        until=args.until,
+        text_only=args.text_only,
+        base_name=args.name,
+    )
+    snapshot.append_log(
+        args.log_file,
+        "export_multi_completed",
+        source_id=target["source_id"],
+        formats=",".join(formats),
+        exported_count=result["exported_count"],
+        latest_time_iso=result["latest_time_iso"],
+    )
+    return _emit({"ok": True, **target, **result})
+
+
 def cmd_export(args: argparse.Namespace) -> int:
     sources = _load_sources(args)
-    selected = sr.resolve_source(
-        sources,
-        source_id=args.source_id,
-        account_id=args.account_id,
-        bundle_id=args.bundle_id,
-    )
+    selected = sr.resolve_source(sources, source_id=args.source_id, account_id=args.account_id, bundle_id=args.bundle_id)
     cache_root = Path(args.cache_root) if args.cache_root else keystore.default_cache_root()
     cache_dir = keystore.cache_dir_for_source(cache_root, selected.source_id)
     if not (cache_dir / "contact.db").is_file() or not (cache_dir / "message_0.db").is_file():
@@ -139,35 +272,92 @@ def cmd_export(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--home", default=None, help="覆盖主目录（用于离线测试）")
-    common.add_argument("--bundle", action="append", default=[], help="限定扫描的 Bundle ID，可重复")
-    common.add_argument("--keystore-root", default=None, help="独立密钥库目录")
-    common.add_argument("--cache-root", default=None, help="按 source_id 隔离的明文缓存目录")
-    common.add_argument("--log-file", default=None, help="结构化 JSONL 诊断日志路径（不含正文/密钥）")
+    common.add_argument("--home", default=None)
+    common.add_argument("--bundle", action="append", default=[])
+    common.add_argument("--keystore-root", default=None)
+    common.add_argument("--cache-root", default=None)
+    common.add_argument("--log-file", default=None)
 
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_src = sub.add_parser("sources", parents=[common], help="列出跨容器所有账号与逐库密钥就绪状态")
-    p_src.set_defaults(func=cmd_sources)
+    sub.add_parser("env", parents=[common]).set_defaults(func=cmd_env)
+    sub.add_parser("sources", parents=[common]).set_defaults(func=cmd_sources)
+    sub.add_parser("running", parents=[common]).set_defaults(func=cmd_running)
 
-    p_run = sub.add_parser("running", parents=[common], help="枚举所有运行中的微信客户端 PID 与 Bundle ID")
-    p_run.set_defaults(func=cmd_running)
-
-    p_aud = sub.add_parser("audit", parents=[common], help="检查单个账号来源的逐分库密钥就绪状态")
+    p_aud = sub.add_parser("audit", parents=[common])
     p_aud.add_argument("--source-id", default=None)
     p_aud.add_argument("--account-id", default=None)
     p_aud.add_argument("--bundle-id", default=None)
     p_aud.set_defaults(func=cmd_audit)
 
-    p_dec = sub.add_parser("decrypt", parents=[common], help="按独立密钥库将单个来源解密到隔离缓存")
+    p_cap = sub.add_parser("capture-key", parents=[common])
+    p_cap.add_argument("--bundle-id", required=True)
+    p_cap.add_argument("--app-path", required=True)
+    p_cap.add_argument("--readable-root", default=None)
+    p_cap.add_argument("--library", default=None)
+    p_cap.add_argument("--timeout", type=int, default=180)
+    p_cap.set_defaults(func=cmd_capture_key)
+
+    p_imp = sub.add_parser("import-key", parents=[common])
+    p_imp.add_argument("--source-id", default=None)
+    p_imp.add_argument("--account-id", default=None)
+    p_imp.add_argument("--bundle-id", default=None)
+    p_imp.add_argument("--passphrase-hex", default=None)
+    p_imp.add_argument("--keys-json", default=None)
+    p_imp.add_argument("--library", default=None)
+    p_imp.set_defaults(func=cmd_import_key)
+
+    p_dec = sub.add_parser("decrypt", parents=[common])
     p_dec.add_argument("--source-id", default=None)
     p_dec.add_argument("--account-id", default=None)
     p_dec.add_argument("--bundle-id", default=None)
-    p_dec.add_argument("--library", default=None, help="SQLCipher 动态库路径")
+    p_dec.add_argument("--library", default=None)
     p_dec.set_defaults(func=cmd_decrypt)
 
-    p_exp = sub.add_parser("export", parents=[common], help="从隔离缓存导出 JSONL 与配套 manifest.json")
+    p_dall = sub.add_parser("decrypt-all", parents=[common])
+    p_dall.add_argument("--library", default=None)
+    p_dall.set_defaults(func=cmd_decrypt_all)
+
+    p_conv = sub.add_parser("conversations", parents=[common])
+    p_conv.add_argument("--source-id", default=None)
+    p_conv.add_argument("--account-id", default=None)
+    p_conv.add_argument("--bundle-id", default=None)
+    p_conv.add_argument("--cache-dir", default=None)
+    p_conv.add_argument("--query", default="")
+    p_conv.add_argument("--kind", default="all")
+    p_conv.set_defaults(func=cmd_conversations)
+
+    p_msg = sub.add_parser("messages", parents=[common])
+    p_msg.add_argument("--source-id", default=None)
+    p_msg.add_argument("--account-id", default=None)
+    p_msg.add_argument("--bundle-id", default=None)
+    p_msg.add_argument("--cache-dir", default=None)
+    p_msg.add_argument("--username", default=None)
+    p_msg.add_argument("--query", default="")
+    p_msg.add_argument("--since", type=dt.date.fromisoformat, default=None)
+    p_msg.add_argument("--until", type=dt.date.fromisoformat, default=None)
+    p_msg.add_argument("--text-only", action="store_true")
+    p_msg.add_argument("--limit", type=int, default=200)
+    p_msg.add_argument("--newest-first", action="store_true")
+    p_msg.set_defaults(func=cmd_messages)
+
+    p_em = sub.add_parser("export-multi", parents=[common])
+    p_em.add_argument("--source-id", default=None)
+    p_em.add_argument("--account-id", default=None)
+    p_em.add_argument("--bundle-id", default=None)
+    p_em.add_argument("--cache-dir", default=None)
+    p_em.add_argument("--username", action="append", default=[])
+    p_em.add_argument("--query", default="")
+    p_em.add_argument("--since", type=dt.date.fromisoformat, default=None)
+    p_em.add_argument("--until", type=dt.date.fromisoformat, default=None)
+    p_em.add_argument("--text-only", action="store_true")
+    p_em.add_argument("--formats", default="jsonl,csv,txt,html")
+    p_em.add_argument("--output-dir", required=True)
+    p_em.add_argument("--name", default=None)
+    p_em.set_defaults(func=cmd_export_multi)
+
+    p_exp = sub.add_parser("export", parents=[common])
     p_exp.add_argument("--source-id", default=None)
     p_exp.add_argument("--account-id", default=None)
     p_exp.add_argument("--bundle-id", default=None)

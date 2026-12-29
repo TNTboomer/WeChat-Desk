@@ -35,13 +35,15 @@ struct QuickMenu: View {
 }
 
 enum Page: String, CaseIterable, Identifiable {
-    case clients = "客户端", automation = "自动运行", archive = "聊天记录", history = "活动记录"
+    case clients = "客户端", decrypt = "解密中心", reader = "聊天阅读", archive = "离线备份", automation = "自动运行", history = "活动记录"
     var id: String { rawValue }
     var symbol: String {
         switch self {
         case .clients: return "rectangle.stack"
-        case .automation: return "clock"
+        case .decrypt: return "key.fill"
+        case .reader: return "bubble.left.and.bubble.right"
         case .archive: return "tray.full"
+        case .automation: return "clock"
         case .history: return "list.bullet.rectangle"
         }
     }
@@ -51,6 +53,7 @@ struct Home: View {
     @EnvironmentObject var desk: Desk
     @State private var page: Page? = .clients
     @State private var readingClient: Client?
+    @State private var activeSourceId: String?
     @State private var confirm: Client?
     @State private var rename: Client?
     @State private var label = ""
@@ -72,6 +75,8 @@ struct Home: View {
                     VStack(alignment:.leading,spacing:18) {
                         switch page ?? .clients {
                         case .clients: clientsPage
+                        case .decrypt: DecryptPane { src in activeSourceId = src.sourceId; page = .reader }
+                        case .reader: ChatPane(initialSourceId: activeSourceId)
                         case .automation: automation
                         case .archive: ArchivePane(client:readingClient).id(readingClient?.id)
                         case .history: history
@@ -137,12 +142,14 @@ struct Home: View {
             }
             HStack {
                 VStack(alignment:.leading,spacing:5) {
-                    Text("读取聊天记录").font(.headline)
-                    Text("按客户端绑定备份或导出文件，查看最近 50 条文本或导出全部匹配记录。")
+                    Text("解密、读取与导出").font(.headline)
+                    Text("多签名多微信 & 同签名多账号独立管理：按目标 PID 抓取密钥、一键解密、气泡预览及 JSONL/CSV/TXT/HTML 导出。")
                         .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
                 Spacer()
-                Button("查看备份") { readingClient=nil; page = .archive }
+                Button("解密中心") { page = .decrypt }.buttonStyle(.borderedProminent)
+                Button("聊天阅读") { page = .reader }
+                Button("离线备份") { readingClient=nil; page = .archive }
             }.padding(14).background(.quaternary,in:RoundedRectangle(cornerRadius:12))
             HStack {
                 Text("已添加的应用").font(.headline)
@@ -233,9 +240,13 @@ struct Home: View {
             HStack {
                 Text("本次运行").font(.title.bold())
                 Spacer()
+                Button("在访达中显示日志") {
+                    NSWorkspace.shared.activateFileViewerSelecting([DeskLog.fileURL])
+                }
                 Button("清空") { desk.log.removeAll(); desk.message="已清空记录" }
             }
-            Text("仅在内存中保留最近 35 条操作。").foregroundStyle(.secondary)
+            Text("内存保留最近 35 条；持久化元数据日志（不含聊天正文与密钥）保存于 \(DeskLog.fileURL.path)。")
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             ForEach(Array(desk.log.enumerated()),id:\.offset) { _,entry in
                 Text(entry).monospacedDigit().textSelection(.enabled)
                 Divider()
