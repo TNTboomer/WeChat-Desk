@@ -40,13 +40,17 @@ struct KeyAuditSummary: Decodable, Sendable {
 
     var displayLabel: String {
         switch overallStatus {
-        case "ready": return "密钥已验证"
-        case "keys_present_unverified": return "已有密钥（待校验）"
-        case "partial": return "部分分库缺密钥"
-        case "missing_keys": return "缺少密钥"
-        case "no_message_shards": return "无数字消息分库"
-        default: return overallStatus
+        case "ready": return "已授权"
+        case "keys_present_unverified": return "已保存密钥"
+        case "partial": return "需重新解密"
+        case "missing_keys": return "首次需授权"
+        case "no_message_shards": return "暂无记录"
+        default: return "待检查"
         }
+    }
+
+    var hasKey: Bool {
+        overallStatus == "ready" || overallStatus == "keys_present_unverified"
     }
 }
 
@@ -62,6 +66,13 @@ struct SourceRecord: Decodable, Identifiable, Equatable, Sendable {
 
     var id: String { sourceId }
     static func == (lhs: SourceRecord, rhs: SourceRecord) -> Bool { lhs.sourceId == rhs.sourceId }
+
+    var shortAccountName: String {
+        if accountId.count > 16 {
+            return String(accountId.prefix(8)) + "…" + String(accountId.suffix(4))
+        }
+        return accountId
+    }
 
     enum CodingKeys: String, CodingKey {
         case sourceId = "source_id"
@@ -141,6 +152,9 @@ private struct MessagesResponse: Decodable {
 
 private struct GenericResponse: Decodable {
     let ok: Bool
+    let captured: Bool?
+    let total: Int?
+    let succeeded: Int?
     let error: DeskErrorPayload?
     let manifest: String?
     let exportedCount: Int?
@@ -148,7 +162,7 @@ private struct GenericResponse: Decodable {
     let files: [ExportedFile]?
 
     enum CodingKeys: String, CodingKey {
-        case ok, error, manifest, files
+        case ok, captured, total, succeeded, error, manifest, files
         case exportedCount = "exported_count"
         case latestTimeIso = "latest_time_iso"
     }
@@ -164,9 +178,9 @@ enum SourceInspector {
         Bundle.main.url(forResource: "desk_cli", withExtension: "py")
     }
 
-    private static func runCLI(_ args: [String], timeoutError: String = "操作失败") throws -> Data {
+    private static func runCLI(_ args: [String], timeoutError: String = "操作未完成，请稍后重试。") throws -> Data {
         guard let cli = cliURL else {
-            throw NSError(domain: "WeChatDesk", code: 1, userInfo: [NSLocalizedDescriptionKey: "缺少内置脚本 desk_cli.py，请重新构建应用。"])
+            throw NSError(domain: "WeChatDesk", code: 1, userInfo: [NSLocalizedDescriptionKey: "应用组件不完整，请重新构建或安装。"])
         }
         let task = Process(), pipe = Pipe()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -182,22 +196,46 @@ enum SourceInspector {
         return data
     }
 
+    private static func friendlyError(_ payload: DeskErrorPayload?) -> String {
+        guard let payload else { return "操作未完成，请查看使用说明中的诊断日志。" }
+        switch payload.code {
+        case "KEY_REQUIRED", "KEY_MISSING":
+            return "尚未获取该微信的访问密钥，请点击「一键解密」并按提示授权。"
+        case "KEY_WRONG":
+            return "现有密钥已失效，请重新点击「一键解密」刷新。"
+        case "KEY_SCOPE_MISMATCH":
+            return "该密钥文件不属于当前账号，已停止使用。"
+        case "SQLCIPHER_UNAVAILABLE":
+            return "缺少解密组件，请先在使用说明中查看安装方法。"
+        case "DB_MISSING", "DB_EMPTY":
+            return "未找到该账号的聊天记录文件，请先打开对应微信并登录。"
+        case "PARTIAL_SHARD_FAILURE":
+            return "部分记录文件未能读取，已保留成功部分。"
+        default:
+            return payload.message
+        }
+    }
+
     static func scan() throws -> ([SourceRecord], EnvReport?) {
         let data = try runCLI(["sources"])
         let resp = try JSONDecoder().decode(SourcesResponse.self, from: data)
         guard resp.ok else {
-            throw NSError(domain: "WeChatDesk", code: 2, userInfo: [NSLocalizedDescriptionKey: resp.error?.message ?? "扫描失败"])
+            throw NSError(domain: "WeChatDesk", code: 2, userInfo: [NSLocalizedDescriptionKey: friendlyError(resp.error)])
         }
         return (resp.sources ?? [], resp.env)
     }
 
-    static func captureKey(bundleId: String, appPath: String) throws -> String {
-        let data = try runCLI(["capture-key", "--bundle-id", bundleId, "--app-path", appPath])
+    static func unlock(sourceId: String, appPath: String?) throws -> Bool {
+        var args = ["unlock", "--source-id", sourceId]
+        if let path = appPath, !path.isEmpty {
+            args += ["--app-path", path]
+        }
+        let data = try runCLI(args)
         let resp = try JSONDecoder().decode(GenericResponse.self, from: data)
         guard resp.ok else {
-            throw NSError(domain: "WeChatDesk", code: 2, userInfo: [NSLocalizedDescriptionKey: "\(resp.error?.code ?? "ERR"): \(resp.error?.message ?? "抓取失败")"])
+            throw NSError(domain: "WeChatDesk", code: 2, userInfo: [NSLocalizedDescriptionKey: friendlyError(resp.error)])
         }
-        return "已为 \(bundleId) 捕获并隔离保存密钥。"
+        return resp.captured ?? false
     }
 
     static func importKey(sourceId: String, passphraseHex: String? = nil, keysJSON: URL? = nil) throws -> String {
@@ -207,27 +245,18 @@ enum SourceInspector {
         let data = try runCLI(args)
         let resp = try JSONDecoder().decode(GenericResponse.self, from: data)
         guard resp.ok else {
-            throw NSError(domain: "WeChatDesk", code: 2, userInfo: [NSLocalizedDescriptionKey: "\(resp.error?.code ?? "ERR"): \(resp.error?.message ?? "导入失败")"])
+            throw NSError(domain: "WeChatDesk", code: 2, userInfo: [NSLocalizedDescriptionKey: friendlyError(resp.error)])
         }
-        return "密钥已导入并绑定到该来源。"
+        return "已导入密钥，可点击「一键解密」查看记录。"
     }
 
-    static func decrypt(sourceId: String) throws -> String {
-        let data = try runCLI(["decrypt", "--source-id", sourceId])
-        let resp = try JSONDecoder().decode(GenericResponse.self, from: data)
-        guard resp.ok else {
-            throw NSError(domain: "WeChatDesk", code: 2, userInfo: [NSLocalizedDescriptionKey: "\(resp.error?.code ?? "ERR"): \(resp.error?.message ?? "解密失败")"])
-        }
-        return "解密完成，已写入隔离缓存目录。"
-    }
-
-    static func decryptAll() throws -> String {
+    static func decryptAll() throws -> (Int, Int) {
         let data = try runCLI(["decrypt-all"])
         let resp = try JSONDecoder().decode(GenericResponse.self, from: data)
         guard resp.ok else {
-            throw NSError(domain: "WeChatDesk", code: 2, userInfo: [NSLocalizedDescriptionKey: resp.error?.message ?? "批量解密失败"])
+            throw NSError(domain: "WeChatDesk", code: 2, userInfo: [NSLocalizedDescriptionKey: friendlyError(resp.error)])
         }
-        return "批量解密已完成，请查看各账号状态。"
+        return (resp.succeeded ?? 0, resp.total ?? 0)
     }
 
     static func conversations(sourceId: String, query: String = "", kind: String = "all") throws -> [ConversationItem] {
@@ -236,7 +265,7 @@ enum SourceInspector {
         let data = try runCLI(args)
         let resp = try JSONDecoder().decode(ConversationsResponse.self, from: data)
         guard resp.ok else {
-            throw NSError(domain: "WeChatDesk", code: 2, userInfo: [NSLocalizedDescriptionKey: resp.error?.message ?? "读取会话列表失败"])
+            throw NSError(domain: "WeChatDesk", code: 2, userInfo: [NSLocalizedDescriptionKey: friendlyError(resp.error)])
         }
         return resp.conversations ?? []
     }
@@ -247,21 +276,19 @@ enum SourceInspector {
         let data = try runCLI(args)
         let resp = try JSONDecoder().decode(MessagesResponse.self, from: data)
         guard resp.ok else {
-            throw NSError(domain: "WeChatDesk", code: 2, userInfo: [NSLocalizedDescriptionKey: resp.error?.message ?? "读取消息失败"])
+            throw NSError(domain: "WeChatDesk", code: 2, userInfo: [NSLocalizedDescriptionKey: friendlyError(resp.error)])
         }
         return (resp.messages ?? []).reversed()
     }
 
-    static func exportMulti(sourceId: String, username: String?, formats: [String], outputDir: URL, query: String = "", since: String = "", until: String = "") throws -> (Int, String, [URL]) {
+    static func exportMulti(sourceId: String, username: String?, formats: [String], outputDir: URL, query: String = "") throws -> (Int, String, [URL]) {
         var args = ["export-multi", "--source-id", sourceId, "--formats", formats.joined(separator: ","), "--output-dir", outputDir.path]
         if let u = username, !u.isEmpty { args += ["--username", u] }
         if !query.isEmpty { args += ["--query", query] }
-        if !since.isEmpty { args += ["--since", since] }
-        if !until.isEmpty { args += ["--until", until] }
         let data = try runCLI(args)
         let resp = try JSONDecoder().decode(GenericResponse.self, from: data)
         guard resp.ok else {
-            throw NSError(domain: "WeChatDesk", code: 2, userInfo: [NSLocalizedDescriptionKey: resp.error?.message ?? "导出失败"])
+            throw NSError(domain: "WeChatDesk", code: 2, userInfo: [NSLocalizedDescriptionKey: friendlyError(resp.error)])
         }
         let urls = (resp.files ?? []).map { URL(fileURLWithPath: $0.path) } + (resp.manifest.map { [URL(fileURLWithPath: $0)] } ?? [])
         return (resp.exportedCount ?? 0, resp.latestTimeIso ?? "", urls)

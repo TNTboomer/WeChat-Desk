@@ -123,28 +123,32 @@ class SqlCipherLib:
         *,
         is_raw: bool,
     ) -> None:
-        # Work on a private temp copy so the original WeChat file is strictly read-only
-        # (no -wal/-shm sidecars can ever be created next to WeChat's DB) while SQLCipher
-        # still permits ATTACH ... KEY '' on the temp connection.
-        work_fd, work_copy = tempfile.mkstemp(prefix=f".src-{src_path.name}-", suffix=".db")
-        try:
-            os.chmod(work_copy, 0o600)
-            with os.fdopen(work_fd, "wb") as dst, src_path.open("rb") as src:
-                while True:
-                    chunk = src.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    dst.write(chunk)
-        except Exception:
-            try:
-                os.unlink(work_copy)
-            except OSError:
-                pass
-            raise
-
+        # Work on a private temp directory copying `.db` plus any `-wal`/`-shm` sidecars.
+        # This guarantees WeChat's original folder is strictly untouched while SQLCipher
+        # replays committed WAL frames and still permits `ATTACH ... KEY ''`.
+        wal_src = Path(str(src_path) + "-wal")
+        shm_src = Path(str(src_path) + "-shm")
+        work_dir = Path(tempfile.mkdtemp(prefix=f"wdesk-src-"))
+        os.chmod(work_dir, 0o700)
+        work_copy = work_dir / src_path.name
         db = ctypes.c_void_p()
         try:
-            rc = self.open_v2(os.fsencode(work_copy), ctypes.byref(db), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, None)
+            def _copy_private(from_p: Path, to_p: Path) -> None:
+                with from_p.open("rb") as inp, to_p.open("wb") as outp:
+                    while True:
+                        chunk = inp.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        outp.write(chunk)
+                os.chmod(to_p, 0o600)
+
+            _copy_private(src_path, work_copy)
+            if wal_src.is_file() and wal_src.stat().st_size > 0:
+                _copy_private(wal_src, work_dir / (src_path.name + "-wal"))
+            if shm_src.is_file():
+                _copy_private(shm_src, work_dir / (src_path.name + "-shm"))
+
+            rc = self.open_v2(os.fsencode(str(work_copy)), ctypes.byref(db), SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, None)
             if rc != SQLITE_OK or not db:
                 raise DeskError(
                     "DB_UNREADABLE",
@@ -214,10 +218,8 @@ class SqlCipherLib:
         finally:
             if db:
                 self.close(db)
-            try:
-                os.unlink(work_copy)
-            except OSError:
-                pass
+            import shutil
+            shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def _message_time_bounds(plain_db: Path) -> Dict[str, Optional[int]]:
@@ -261,6 +263,7 @@ def decrypt_source_to_cache(
     library: Optional[str] = None,
     decrypt_fn: Optional[DecryptFn] = None,
     include_hash: bool = True,
+    allow_wal_snapshot: bool = True,
 ) -> Dict[str, Any]:
     """Decrypt a single AccountSource strictly into `<cache_root>/<source_id>/`.
 
@@ -318,25 +321,49 @@ def decrypt_source_to_cache(
         try:
             if fresh.error_code:
                 raise DeskError(fresh.error_code, fresh.error_message or fresh.error_code, {"db_name": fresh.name})
-            if fresh.has_wal:
+            if fresh.has_wal and not allow_wal_snapshot:
                 raise DeskError("WAL_PRESENT", f"检测到活跃事务日志: {fresh.name}", {"db_name": fresh.name})
+            wal_file = Path(fresh.path + "-wal")
+            wal_bytes = wal_file.stat().st_size if (fresh.has_wal and wal_file.is_file()) else 0
+            entry["wal_included"] = bool(fresh.has_wal and allow_wal_snapshot)
+            entry["wal_bytes"] = wal_bytes
 
             out_path = target_dir / fresh.name
             if fresh.is_plaintext_sqlite:
-                # Copy plaintext DB into the isolated cache dir so downstream readers stay uniform.
-                data = Path(fresh.path).read_bytes()
-                fd, tmp_name = tempfile.mkstemp(prefix=f".{fresh.name}-", dir=str(target_dir))
-                try:
-                    os.chmod(tmp_name, 0o600)
-                    with os.fdopen(fd, "wb") as fh:
-                        fh.write(data)
-                    os.replace(tmp_name, out_path)
-                except Exception:
+                # Copy plaintext DB (+ WAL/SHM if present) into a private work dir and checkpoint
+                # cleanly into the cache so WeChat's original files stay untouched.
+                if fresh.has_wal and allow_wal_snapshot:
+                    work_dir = Path(tempfile.mkdtemp(prefix="wdesk-plain-"))
                     try:
-                        os.unlink(tmp_name)
-                    except OSError:
-                        pass
-                    raise
+                        for suffix in ("", "-wal", "-shm"):
+                            cand = Path(fresh.path + suffix)
+                            if cand.is_file():
+                                (work_dir / (fresh.name + suffix)).write_bytes(cand.read_bytes())
+                        src_conn = sqlite3.connect(str(work_dir / fresh.name))
+                        dst_conn = sqlite3.connect(str(out_path))
+                        try:
+                            src_conn.backup(dst_conn)
+                        finally:
+                            dst_conn.close()
+                            src_conn.close()
+                        os.chmod(out_path, 0o600)
+                    finally:
+                        import shutil
+                        shutil.rmtree(work_dir, ignore_errors=True)
+                else:
+                    data = Path(fresh.path).read_bytes()
+                    fd, tmp_name = tempfile.mkstemp(prefix=f".{fresh.name}-", dir=str(target_dir))
+                    try:
+                        os.chmod(tmp_name, 0o600)
+                        with os.fdopen(fd, "wb") as fh:
+                            fh.write(data)
+                        os.replace(tmp_name, out_path)
+                    except Exception:
+                        try:
+                            os.unlink(tmp_name)
+                        except OSError:
+                            pass
+                        raise
                 entry["status"] = "plaintext_copied"
             else:
                 if store_err is not None:

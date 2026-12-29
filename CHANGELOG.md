@@ -2,6 +2,24 @@
 
 All notable changes to WeChat Desk are documented here.
 
+## 0.5.0 - 2026-12-29
+
+### Fixed
+- **Live WeChat WAL decryption**: previously, decrypting a running WeChat account failed with `WAL_PRESENT` because WeChat keeps active `-wal` / `-shm` sidecar files while logged in. `sqlcipher_bridge.py` now copies `.db`, `.db-wal`, and `.db-shm` into a private `0600` temp directory before exporting plaintext SQLite, keeping WeChat's original folder untouched while capturing the latest committed WAL messages (`allow_wal_snapshot=True` by default; `snapshot.py` static backup checks remain strictly WAL-free).
+- **Honest batch decrypt reporting**: `desk_cli.py decrypt-all` now returns `total` and `succeeded` counts.
+
+### Changed
+- **True one-click unlock flow** (`desk_cli.py unlock`, `Sources/ChatPane.swift`):
+  - Single **「一键解密」** button reuses valid keys directly, or prompts once and runs targeted single-client authorization + immediate decryption when keys are missing/expired.
+- **Redesigned clean consumer UI & built-in help** (`Sources/App.swift`, `Sources/ChatPane.swift`, `Sources/HelpPane.swift`, `Sources/ArchivePane.swift`):
+  - Removed engineering jargon and internal implementation notes from the main interface.
+  - Streamlined sidebar to **聊天记录 / 客户端 / 离线文件 / 定时启动 / 使用说明**.
+  - Added plain-Chinese 3-step guide, FAQ, and collapsed **诊断与高级选项** (component checks, manual key import, log reveal).
+  - Removed redundant `Sources/DecryptPane.swift`.
+
+### Added
+- `Tests/test_dual_account.py::test_09_real_sqlcipher_wal_snapshot_reads_uncheckpointed_rows` verifying uncheckpointed WAL rows are decrypted and counted accurately against real SQLCipher 4.19.
+
 ## 0.4.0 - 2026-12-29
 
 ### Added

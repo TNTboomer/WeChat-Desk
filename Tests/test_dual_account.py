@@ -463,6 +463,65 @@ class DualAccountRegressionTests(unittest.TestCase):
             self.assertIn("ENC_FROM_B", content)
             self.assertNotIn("ENC_FROM_A", content)
 
+    def test_09_real_sqlcipher_wal_snapshot_reads_uncheckpointed_rows(self) -> None:
+        import ctypes
+        try:
+            lib_path = sqlcipher_bridge.find_sqlcipher_library()
+        except sr.DeskError:
+            self.skipTest("libsqlcipher not available on this host")
+
+        cipher = sqlcipher_bridge.SqlCipherLib(lib_path)
+        acct_dir = self.home / "Library" / "Containers" / SECOND_BUNDLE / "Data" / "Documents" / "xwechat_files" / SAME_ACCOUNT
+        msg_dir = acct_dir / "db_storage" / "message"
+        msg_dir.mkdir(parents=True, exist_ok=True)
+        msg_path = msg_dir / "message_0.db"
+        tbl = "Msg_" + _md5(FRIEND)
+
+        # Keep writer open in WAL mode with NO checkpoint so row #2 lives only in message_0.db-wal!
+        db = ctypes.c_void_p()
+        assert cipher.open_v2(str(msg_path).encode("utf-8"), ctypes.byref(db), 6, None) == 0
+        try:
+            assert cipher._exec(db, f'PRAGMA key = "x\'{KEY_B}\'"') == 0
+            for stmt in sqlcipher_bridge.SQLCIPHER_PRAGMAS["v4"]:
+                assert cipher._exec(db, stmt) == 0
+            assert cipher._exec(db, "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;") == 0
+            assert cipher._exec(
+                db,
+                f'CREATE TABLE "{tbl}" (local_id INTEGER PRIMARY KEY, server_id TEXT, '
+                "local_type INTEGER, create_time INTEGER, real_sender_id INTEGER, "
+                "message_content TEXT, WCDB_CT_message_content INTEGER, status INTEGER); "
+                f"INSERT INTO \"{tbl}\" VALUES (1, 'w1', 1, 1735121500, 2, 'BASE_ROW', 0, 0);",
+            ) == 0
+            assert cipher._exec(db, "PRAGMA wal_checkpoint(TRUNCATE);") == 0
+            # Row #2 committed into WAL ONLY (uncheckpointed).
+            assert cipher._exec(
+                db,
+                f"INSERT INTO \"{tbl}\" VALUES (2, 'w2', 1, 1735121600, 2, 'WAL_ONLY_LATEST', 0, 0);",
+            ) == 0
+            wal_file = Path(str(msg_path) + "-wal")
+            self.assertTrue(wal_file.is_file() and wal_file.stat().st_size > 0)
+
+            src = sr.discover_sources(home=self.home)[0]
+            smap = {d.salt_hex: KEY_B for d in src.all_db_files if d.salt_hex}
+            keystore.save_source_keys(self.store_root, src, smap)
+
+            meta = sqlcipher_bridge.decrypt_source_to_cache(
+                src, self.store_root, self.cache_root, library=lib_path, allow_wal_snapshot=True
+            )
+            self.assertEqual(meta["shard_ok"], 1)
+            self.assertTrue(meta["files"][0]["wal_included"])
+            self.assertEqual(meta["files"][0]["row_count"], 2)
+            self.assertEqual(meta["files"][0]["max_time_unix"], 1735121600)
+
+            # Strict static-backup mode (allow_wal_snapshot=False) still rejects WAL.
+            with self.assertRaises(sr.DeskError) as ctx:
+                sqlcipher_bridge.decrypt_source_to_cache(
+                    src, self.store_root, self.cache_root, library=lib_path, allow_wal_snapshot=False
+                )
+            self.assertEqual(ctx.exception.code, "WAL_PRESENT")
+        finally:
+            cipher.close(db)
+
 
 if __name__ == "__main__":
     unittest.main()

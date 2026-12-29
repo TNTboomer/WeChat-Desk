@@ -135,7 +135,13 @@ def cmd_decrypt(args: argparse.Namespace) -> int:
     cache_root = Path(args.cache_root) if args.cache_root else keystore.default_cache_root()
     sources = _load_sources(args)
     selected = sr.resolve_source(sources, source_id=args.source_id, account_id=args.account_id, bundle_id=args.bundle_id)
-    meta = sqlcipher_bridge.decrypt_source_to_cache(selected, store_root, cache_root, library=args.library)
+    meta = sqlcipher_bridge.decrypt_source_to_cache(
+        selected,
+        store_root,
+        cache_root,
+        library=args.library,
+        allow_wal_snapshot=not args.reject_wal,
+    )
     snapshot.append_log(
         args.log_file,
         "source_decrypted",
@@ -145,6 +151,52 @@ def cmd_decrypt(args: argparse.Namespace) -> int:
         shard_failed=meta["shard_failed"],
     )
     return _emit({"ok": True, "cache": meta})
+
+
+def cmd_unlock(args: argparse.Namespace) -> int:
+    """True one-click flow: decrypt immediately if keys work; otherwise capture & decrypt."""
+    store_root = Path(args.keystore_root) if args.keystore_root else keystore.default_keystore_root()
+    cache_root = Path(args.cache_root) if args.cache_root else keystore.default_cache_root()
+    sources = _load_sources(args)
+    selected = sr.resolve_source(sources, source_id=args.source_id, account_id=args.account_id, bundle_id=args.bundle_id)
+
+    try:
+        meta = sqlcipher_bridge.decrypt_source_to_cache(
+            selected, store_root, cache_root, library=args.library, allow_wal_snapshot=True
+        )
+        snapshot.append_log(args.log_file, "unlock_reused_key", source_id=selected.source_id, shard_ok=meta["shard_ok"])
+        return _emit({"ok": True, "captured": False, "cache": meta})
+    except sr.DeskError as exc:
+        if exc.code not in ("KEY_MISSING", "KEY_WRONG", "KEY_SCOPE_MISMATCH"):
+            raise
+        if not args.app_path:
+            raise sr.DeskError(
+                "KEY_REQUIRED",
+                "尚未获取此账号的访问密钥，请点击「一键解密」并允许重启对应微信以完成授权。",
+                {"source_id": selected.source_id, "bundle_id": selected.bundle_id, "underlying_code": exc.code},
+            ) from exc
+
+    cap_logs: List[str] = []
+
+    def log_cb(msg: str) -> None:
+        cap_logs.append(msg)
+        snapshot.append_log(args.log_file, "key_capture_progress", bundle_id=selected.bundle_id, message=msg)
+
+    key_setup.capture_keys_for_bundle(
+        selected.bundle_id,
+        Path(args.app_path),
+        home=Path(args.home) if args.home else None,
+        store_root=store_root,
+        readable_root=Path(args.readable_root) if args.readable_root else None,
+        library=args.library,
+        timeout=args.timeout,
+        progress=log_cb,
+    )
+    meta = sqlcipher_bridge.decrypt_source_to_cache(
+        selected, store_root, cache_root, library=args.library, allow_wal_snapshot=True
+    )
+    snapshot.append_log(args.log_file, "unlock_captured_and_decrypted", source_id=selected.source_id, shard_ok=meta["shard_ok"])
+    return _emit({"ok": True, "captured": True, "cache": meta, "progress": cap_logs})
 
 
 def cmd_decrypt_all(args: argparse.Namespace) -> int:
@@ -158,8 +210,9 @@ def cmd_decrypt_all(args: argparse.Namespace) -> int:
             results.append({"source_id": src.source_id, "bundle_id": src.bundle_id, "account_id": src.account_id, "ok": True, "shard_ok": meta["shard_ok"], "cache_dir": meta["cache_dir"]})
         except sr.DeskError as exc:
             results.append({"source_id": src.source_id, "bundle_id": src.bundle_id, "account_id": src.account_id, "ok": False, "error": exc.to_dict()})
-    snapshot.append_log(args.log_file, "decrypt_all_completed", total=len(results), succeeded=sum(1 for r in results if r["ok"]))
-    return _emit({"ok": True, "results": results})
+    succeeded = sum(1 for r in results if r["ok"])
+    snapshot.append_log(args.log_file, "decrypt_all_completed", total=len(results), succeeded=succeeded)
+    return _emit({"ok": True, "total": len(results), "succeeded": succeeded, "results": results})
 
 
 def _resolve_cache_target(args: argparse.Namespace) -> Dict[str, str]:
@@ -313,7 +366,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_dec.add_argument("--account-id", default=None)
     p_dec.add_argument("--bundle-id", default=None)
     p_dec.add_argument("--library", default=None)
+    p_dec.add_argument("--reject-wal", action="store_true")
     p_dec.set_defaults(func=cmd_decrypt)
+
+    p_unl = sub.add_parser("unlock", parents=[common])
+    p_unl.add_argument("--source-id", default=None)
+    p_unl.add_argument("--account-id", default=None)
+    p_unl.add_argument("--bundle-id", default=None)
+    p_unl.add_argument("--app-path", default=None)
+    p_unl.add_argument("--readable-root", default=None)
+    p_unl.add_argument("--library", default=None)
+    p_unl.add_argument("--timeout", type=int, default=180)
+    p_unl.set_defaults(func=cmd_unlock)
 
     p_dall = sub.add_parser("decrypt-all", parents=[common])
     p_dall.add_argument("--library", default=None)
