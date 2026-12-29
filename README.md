@@ -12,6 +12,10 @@ macOS 上的微信多客户端启动器和聊天备份阅读器。适合已经�
 - **聊天阅读**：应用内双列气泡预览、会话搜索/分类、关键词筛选，一键导出 **JSONL / CSV / TXT / HTML + `.manifest.json`**（含来源指纹、分库哈希、时间范围与消息哈希链）
 - **离线备份**：保留原有静态明文快照与 CSV/JSON/JSONL 归档阅档
 
+## 相关文档
+
+- [EXPORT-WORKFLOW.md](EXPORT-WORKFLOW.md)
+
 ## 下载 0.1.0
 
 [Apple 芯片版 · 约 1.1 MB](https://github.com/TNTboomer/WeChat-Desk/raw/refs/heads/main/WeChat-Desk-macOS-arm64.zip) · [完整源码 ZIP](https://github.com/TNTboomer/WeChat-Desk/raw/refs/heads/main/WeChat-Desk-source.zip)
