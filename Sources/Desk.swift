@@ -22,6 +22,11 @@ import UniformTypeIdentifiers
     @Published var backupPaths = UserDefaults.standard.dictionary(forKey:"clientBackupPaths") as? [String:String] ?? [:] {
         didSet { UserDefaults.standard.set(backupPaths,forKey:"clientBackupPaths") }
     }
+    @Published var accountLabels = UserDefaults.standard.dictionary(forKey:"accountCustomLabels") as? [String:String] ?? [:] {
+        didSet { UserDefaults.standard.set(accountLabels,forKey:"accountCustomLabels") }
+    }
+    @Published var privacyMode = false
+    @AppStorage("autoResignCheck") var autoResignCheck = true
     func chooseBackup(for client:Client) {
         let panel=NSOpenPanel()
         panel.title="选择 "+client.name+" 的独立备份或导出文件"
@@ -90,9 +95,19 @@ import UniformTypeIdentifiers
             checks = Dictionary(values,uniquingKeysWith:{ first,_ in first })
             inspecting = false
             lastChecked = Date()
-            let failures = values.filter { !$0.1.status.ok }.count
+            let failures = values.filter { !$0.1.status.ok }
             if !busy {
-                note(failures > 0 ? "\(failures) 个客户端需要检查，已暂停其启动。" : "已检查 \(list.count) 个客户端")
+                if !failures.isEmpty {
+                    let cloneIds = Set(list.filter { $0.bundle != "com.tencent.xinWeChat" }.map(\.id))
+                    let brokenClones = failures.filter { cloneIds.contains($0.0) }
+                    if autoResignCheck && !brokenClones.isEmpty {
+                        note("\(brokenClones.count) 个分身签名需要续签，可在「多开」一键续签。")
+                    } else {
+                        note("\(failures.count) 个客户端需要检查，已暂停其启动。")
+                    }
+                } else {
+                    note("已检查 \(list.count) 个客户端")
+                }
             }
             if clients.map(\.id) != list.map(\.id) { refresh() }
         }

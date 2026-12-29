@@ -16,9 +16,12 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+import backup_merger  # noqa: E402
 import chat_reader  # noqa: E402
+import client_tools  # noqa: E402
 import key_setup  # noqa: E402
 import keystore  # noqa: E402
+import report_engine  # noqa: E402
 import snapshot  # noqa: E402
 import source_registry as sr  # noqa: E402
 import sqlcipher_bridge  # noqa: E402
@@ -44,12 +47,16 @@ def _cache_summary(cache_root: Path, source_id: str) -> Dict[str, Any]:
         "shard_ok": 0,
         "shard_failed": 0,
         "latest_time_iso": None,
+        "owner_nickname": "",
+        "owner_alias": "",
     }
     if meta_file.is_file():
         try:
             meta = json.loads(meta_file.read_text(encoding="utf-8"))
             summary["shard_ok"] = int(meta.get("shard_ok") or 0)
             summary["shard_failed"] = int(meta.get("shard_failed") or 0)
+            summary["owner_nickname"] = str(meta.get("owner_nickname") or "")
+            summary["owner_alias"] = str(meta.get("owner_alias") or "")
             max_unix: Optional[int] = None
             for f in meta.get("files") or []:
                 ts = f.get("max_time_unix")
@@ -279,6 +286,70 @@ def cmd_export_multi(args: argparse.Namespace) -> int:
     return _emit({"ok": True, **target, **result})
 
 
+def cmd_report(args: argparse.Namespace) -> int:
+    target = _resolve_cache_target(args)
+    res = report_engine.generate_report(
+        Path(target["cache_dir"]),
+        Path(args.output),
+        scope=args.scope,
+        value=args.value or "",
+        owner_label=args.owner_label or target["account_id"],
+        source_id=target["source_id"],
+        bundle_id=target["bundle_id"],
+        account_id=target["account_id"],
+    )
+    snapshot.append_log(args.log_file, "report_generated", scope=args.scope, total_messages=res["total_messages"])
+    return _emit({"ok": True, **res})
+
+
+def cmd_detect_backup(args: argparse.Namespace) -> int:
+    items = [backup_merger.detect_backup(Path(p)) for p in args.paths]
+    return _emit({"ok": True, "backups": items})
+
+
+def cmd_merge_backups(args: argparse.Namespace) -> int:
+    res = backup_merger.merge_backups(
+        [Path(p) for p in args.paths],
+        Path(args.output_dir),
+        output_name=args.name,
+    )
+    snapshot.append_log(
+        args.log_file,
+        "backups_merged",
+        source_count=res["source_count"],
+        merged_count=res["merged_count"],
+        conflict_count=res["conflict_count"],
+    )
+    return _emit({"ok": True, **res})
+
+
+def cmd_client_slot(args: argparse.Namespace) -> int:
+    return _emit({"ok": True, **client_tools.next_clone_slot(Path(args.apps_dir))})
+
+
+def cmd_client_clone(args: argparse.Namespace) -> int:
+    res = client_tools.create_clone(
+        Path(args.source_app),
+        Path(args.dest_app),
+        args.bundle_id,
+        display_name=args.display_name,
+        sign=not args.no_sign,
+    )
+    snapshot.append_log(args.log_file, "client_cloned", bundle_id=args.bundle_id)
+    return _emit({"ok": True, **res})
+
+
+def cmd_client_resign(args: argparse.Namespace) -> int:
+    res = client_tools.resign_clone(Path(args.app_path), allow_original=args.allow_original)
+    snapshot.append_log(args.log_file, "client_resigned", bundle_id=res["bundle_id"], valid=res["signature_valid"])
+    return _emit({"ok": True, **res})
+
+
+def cmd_client_signature(args: argparse.Namespace) -> int:
+    res = client_tools.inspect_signature(Path(args.app_path))
+    return _emit({"ok": True, **res})
+
+
 def cmd_export(args: argparse.Namespace) -> int:
     sources = _load_sources(args)
     selected = sr.resolve_source(sources, source_id=args.source_id, account_id=args.account_id, bundle_id=args.bundle_id)
@@ -420,6 +491,48 @@ def build_parser() -> argparse.ArgumentParser:
     p_em.add_argument("--output-dir", required=True)
     p_em.add_argument("--name", default=None)
     p_em.set_defaults(func=cmd_export_multi)
+
+    p_rep = sub.add_parser("report", parents=[common])
+    p_rep.add_argument("--source-id", default=None)
+    p_rep.add_argument("--account-id", default=None)
+    p_rep.add_argument("--bundle-id", default=None)
+    p_rep.add_argument("--cache-dir", default=None)
+    p_rep.add_argument("--scope", choices=["year", "quarter", "multi_year", "all"], default="year")
+    p_rep.add_argument("--value", default="")
+    p_rep.add_argument("--owner-label", default="")
+    p_rep.add_argument("--output", required=True)
+    p_rep.set_defaults(func=cmd_report)
+
+    p_det = sub.add_parser("detect-backup", parents=[common])
+    p_det.add_argument("paths", nargs="+")
+    p_det.set_defaults(func=cmd_detect_backup)
+
+    p_mrg = sub.add_parser("merge-backups", parents=[common])
+    p_mrg.add_argument("--output-dir", required=True)
+    p_mrg.add_argument("--name", default="merged")
+    p_mrg.add_argument("paths", nargs="+")
+    p_mrg.set_defaults(func=cmd_merge_backups)
+
+    p_slot = sub.add_parser("client-slot", parents=[common])
+    p_slot.add_argument("--apps-dir", default="/Applications")
+    p_slot.set_defaults(func=cmd_client_slot)
+
+    p_cln = sub.add_parser("client-clone", parents=[common])
+    p_cln.add_argument("--source-app", required=True)
+    p_cln.add_argument("--dest-app", required=True)
+    p_cln.add_argument("--bundle-id", required=True)
+    p_cln.add_argument("--display-name", default=None)
+    p_cln.add_argument("--no-sign", action="store_true")
+    p_cln.set_defaults(func=cmd_client_clone)
+
+    p_rsg = sub.add_parser("client-resign", parents=[common])
+    p_rsg.add_argument("--app-path", required=True)
+    p_rsg.add_argument("--allow-original", action="store_true")
+    p_rsg.set_defaults(func=cmd_client_resign)
+
+    p_sig = sub.add_parser("client-signature", parents=[common])
+    p_sig.add_argument("--app-path", required=True)
+    p_sig.set_defaults(func=cmd_client_signature)
 
     p_exp = sub.add_parser("export", parents=[common])
     p_exp.add_argument("--source-id", default=None)

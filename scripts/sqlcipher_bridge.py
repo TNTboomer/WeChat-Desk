@@ -255,6 +255,79 @@ def _message_time_bounds(plain_db: Path) -> Dict[str, Optional[int]]:
 DecryptFn = Callable[[Path, str, str, str, Path], None]
 
 
+def _file_sig(path: Path) -> Dict[str, Any]:
+    try:
+        st = path.stat()
+    except OSError:
+        return {"size_bytes": 0, "mtime_ns": 0}
+    wal = Path(str(path) + "-wal")
+    wal_size, wal_mtime = 0, 0
+    try:
+        if wal.is_file():
+            wst = wal.stat()
+            wal_size, wal_mtime = wst.st_size, wst.st_mtime_ns
+    except OSError:
+        pass
+    return {
+        "size_bytes": st.st_size,
+        "mtime_ns": st.st_mtime_ns,
+        "wal_size_bytes": wal_size,
+        "wal_mtime_ns": wal_mtime,
+    }
+
+
+def _resolve_owner_profile(target_dir: Path, account_id: str) -> Dict[str, str]:
+    """Best-effort lookup of the account owner's nickname/alias from decrypted contact.db."""
+    contact_db = target_dir / "contact.db"
+    if not contact_db.is_file():
+        return {"owner_wxid": "", "owner_nickname": "", "owner_alias": ""}
+    candidates: List[str] = []
+    if "_" in account_id:
+        candidates.append(account_id.rsplit("_", 1)[0])
+    if account_id:
+        candidates.append(account_id)
+    # Confirm candidate against Name2Id when possible.
+    owner_wxid = candidates[0] if candidates else ""
+    for shard in sorted(target_dir.glob("message_*.db")):
+        try:
+            conn = sqlite3.connect(shard.as_uri() + "?mode=ro&immutable=1", uri=True)
+            try:
+                has_n2i = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND lower(name)='name2id'"
+                ).fetchone()
+                if has_n2i:
+                    for cand in candidates:
+                        if conn.execute("SELECT 1 FROM Name2Id WHERE user_name=? LIMIT 1", (cand,)).fetchone():
+                            owner_wxid = cand
+                            break
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            continue
+
+    nickname, alias = "", ""
+    try:
+        conn = sqlite3.connect(contact_db.as_uri() + "?mode=ro&immutable=1", uri=True)
+        conn.text_factory = lambda b: b.decode("utf-8", "replace") if isinstance(b, bytes) else b
+        try:
+            cols = {r[1].lower(): r[1] for r in conn.execute('PRAGMA table_info("contact")').fetchall()}
+            if "username" in cols and owner_wxid:
+                nk = f'"{cols["nick_name"]}"' if "nick_name" in cols else "NULL"
+                al = f'"{cols["alias"]}"' if "alias" in cols else "NULL"
+                row = conn.execute(
+                    f'SELECT {nk}, {al} FROM contact WHERE "{cols["username"]}"=? LIMIT 1',
+                    (owner_wxid,),
+                ).fetchone()
+                if row:
+                    nickname = str(row[0] or "").strip()
+                    alias = str(row[1] or "").strip()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
+    return {"owner_wxid": owner_wxid, "owner_nickname": nickname, "owner_alias": alias}
+
+
 def decrypt_source_to_cache(
     source: AccountSource,
     store_root: Path | str,
@@ -262,13 +335,15 @@ def decrypt_source_to_cache(
     *,
     library: Optional[str] = None,
     decrypt_fn: Optional[DecryptFn] = None,
-    include_hash: bool = True,
+    include_hash: bool = False,
     allow_wal_snapshot: bool = True,
+    force: bool = False,
 ) -> Dict[str, Any]:
     """Decrypt a single AccountSource strictly into `<cache_root>/<source_id>/`.
 
-    Never silently swallows partial shard failures; returns a structured per-file
-    report and writes `cache_meta.json` proving provenance.
+    Uses `(size_bytes, mtime_ns, wal_size_bytes, wal_mtime_ns)` incremental checks so
+    unchanged shards are skipped on repeat updates. Never silently swallows partial
+    shard failures; writes `cache_meta.json` proving provenance.
     """
     if not source.message_shards:
         raise DeskError(
@@ -291,6 +366,18 @@ def decrypt_source_to_cache(
     except OSError:
         pass
 
+    prev_by_name: Dict[str, Dict[str, Any]] = {}
+    meta_path = target_dir / "cache_meta.json"
+    if not force and meta_path.is_file():
+        try:
+            old_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if old_meta.get("source_id") == source.source_id:
+                for rec in old_meta.get("files") or []:
+                    if isinstance(rec, dict) and rec.get("name"):
+                        prev_by_name[rec["name"]] = rec
+        except (OSError, ValueError):
+            prev_by_name = {}
+
     runner = decrypt_fn
     file_reports: List[Dict[str, Any]] = []
     targets: List[DbFileInfo] = list(source.message_shards)
@@ -301,9 +388,31 @@ def decrypt_source_to_cache(
 
     shard_ok = 0
     shard_fail = 0
+    skipped = 0
     first_error: Optional[DeskError] = None
 
     for info in targets:
+        sig = _file_sig(Path(info.path))
+        prev = prev_by_name.get(info.name)
+        expected_out = target_dir / info.name
+        if (
+            not force
+            and prev
+            and prev.get("status") in ("decrypted", "plaintext_copied", "cached_unchanged")
+            and prev.get("src_sig") == sig
+            and expected_out.is_file()
+            and expected_out.stat().st_size > 0
+            and (allow_wal_snapshot or not prev.get("wal_included"))
+        ):
+            reused = dict(prev)
+            reused["status"] = "cached_unchanged"
+            reused["out_path"] = str(expected_out)
+            file_reports.append(reused)
+            skipped += 1
+            if info.role == "message_shard":
+                shard_ok += 1
+            continue
+
         fresh = inspect_db_file(info.path, info.role, include_hash=include_hash)
         entry: Dict[str, Any] = {
             "name": fresh.name,
@@ -312,6 +421,7 @@ def decrypt_source_to_cache(
             "size_bytes": fresh.size_bytes,
             "salt_hex": fresh.salt_hex,
             "src_sha256": fresh.sha256,
+            "src_sig": sig,
             "has_wal": fresh.has_wal,
             "out_path": None,
             "status": "error",
@@ -392,6 +502,7 @@ def decrypt_source_to_cache(
                 first_error = exc
         file_reports.append(entry)
 
+    owner_profile = _resolve_owner_profile(target_dir, source.account_id)
     meta = {
         "schema": "wechat-desk-cache/v1",
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
@@ -399,13 +510,16 @@ def decrypt_source_to_cache(
         "bundle_id": source.bundle_id,
         "account_dir": source.account_dir,
         "account_id": source.account_id,
+        "owner_wxid": owner_profile["owner_wxid"],
+        "owner_nickname": owner_profile["owner_nickname"],
+        "owner_alias": owner_profile["owner_alias"],
         "version": source.version,
         "cache_dir": str(target_dir),
         "shard_ok": shard_ok,
         "shard_failed": shard_fail,
+        "shard_skipped_unchanged": skipped,
         "files": file_reports,
     }
-    meta_path = target_dir / "cache_meta.json"
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.chmod(meta_path, 0o600)
 

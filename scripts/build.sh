@@ -9,7 +9,7 @@ arch=$(uname -m)
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$work/Desk.iconset"
 plutil -lint Resources/Info.plist
 cp Resources/Info.plist "$app/Contents/"
-cp Resources/ArchiveView.html scripts/snapshot.py scripts/source_registry.py scripts/keystore.py scripts/sqlcipher_bridge.py scripts/lldb_capture_pid.py scripts/key_setup.py scripts/chat_reader.py scripts/desk_cli.py LICENSE THIRD_PARTY_LICENSE "$app/Contents/Resources/"
+cp Resources/ArchiveView.html scripts/snapshot.py scripts/source_registry.py scripts/keystore.py scripts/sqlcipher_bridge.py scripts/lldb_capture_pid.py scripts/key_setup.py scripts/chat_reader.py scripts/client_tools.py scripts/report_engine.py scripts/backup_merger.py scripts/mcp_server.py scripts/desk_cli.py LICENSE THIRD_PARTY_LICENSE "$app/Contents/Resources/"
 xcrun swiftc -swift-version 5 -target "$arch-apple-macos13.0" -module-cache-path "$PWD/.build/cache" -O Sources/*.swift -o "$app/Contents/MacOS/WeChatDesk"
 xcrun swift -module-cache-path "$PWD/.build/cache" scripts/Icon.swift "$work/Desk.iconset" "$app/Contents/Resources/Desk.icns"
 /usr/bin/codesign --sign - "$app"

@@ -2,6 +2,33 @@
 
 All notable changes to WeChat Desk are documented here.
 
+## 0.6.0 - 2026-12-30
+
+### Added
+- **Native macOS 26 Liquid Glass UI** (`Sources/GlassTheme.swift`, `Sources/App.swift`, `Sources/ChatPane.swift`):
+  - Floating glass sidebar (`聊天 / 回顾 / 多开 / 合并 / 设置`), ambient backdrop, hidden title bar with clean traffic-light spacing, monogram avatars, translucent message bubbles, and graceful `.ultraThinMaterial` fallback on macOS 13–15.
+  - One-tap privacy blur (`⌘⇧P`) and one-click Markdown copy for AI (`⌘⇧C`, with optional anonymization).
+- **In-process native SQLite3 + `libzstd` reader** (`Sources/LocalStore.swift`):
+  - Zero Python subprocess spawn during browsing/search, debounced search, real SQL pagination (`加载更早`), and instant `quickStats()` / 「那年今日」 memories.
+- **Real owner nickname & custom account labels**:
+  - Resolves `owner_wxid`, `owner_nickname`, and `owner_alias` from `contact.db` + `Name2Id`, plus per-`source_id` custom renaming in the UI.
+- **Year / Quarter / Multi-Year / All-Time reports with SVG word cloud** (`scripts/report_engine.py`, `Sources/InsightsPane.swift`):
+  - Native Swift Charts 24h rhythm and 90-day trend charts, plus self-contained offline HTML reports with pure-SVG word cloud (zero external CDN requests) and improved Chinese phrase deduplication.
+- **Cross-version / cross-PC smart backup merger** (`scripts/backup_merger.py`, `Sources/MergePane.swift`):
+  - Detects WeChat 4.x (`flat`, `nested`, `db_storage`), WeChat 3.x plaintext (`msg_*.db` + `wccontact_new2.db`), and JSONL / CSV / JSON archives.
+  - Deduplicates cleanly across sources, preserves content conflicts with explicit flags instead of dropping data, writes `.merge_manifest.json`, and keeps the legacy `ArchivePane` accessible via 「离线阅档」.
+- **Safe WeChat clone creator & signature renewal** (`scripts/client_tools.py`, `Sources/App.swift`, `Sources/Desk.swift`):
+  - Allocates unused `WeChatN.app` / `com.tencent.xinWeChatN` slots, clones with ad-hoc signing & verification, and provides one-click renewal while strictly refusing to re-sign `/Applications/WeChat.app`.
+  - Wires `autoResignCheck` to surface friendly renewal prompts during background signature checks.
+- **Zero-dependency read-only MCP server** (`scripts/mcp_server.py`, `Sources/HelpPane.swift`):
+  - Stdio JSON-RPC 2.0 server exposing `list_accounts`, `list_conversations`, `search_messages`, and `get_stats` strictly over already-decrypted caches, with one-click config copy in Settings.
+- **Synthetic regression suite** (`Tests/test_v06_features.py`) covering clone/resign, reports/word cloud, backup detection/merge/conflicts, MCP JSON-RPC, and real SQLCipher incremental skip + WAL invalidation.
+
+### Changed
+- `scripts/sqlcipher_bridge.py`: added file+WAL signature incremental skip (`cached_unchanged`), owner profile extraction, and switched default `include_hash=False` on live unlock for speed.
+- Bumped app version to `0.6.0` (`CFBundleVersion` `7`).
+- Rewrote `README.md` to delivery-grade narrative with architecture diagram, privacy commitments, MCP setup, and feature walkthrough.
+
 ## 0.5.0 - 2026-12-29
 
 ### Fixed

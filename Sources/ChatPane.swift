@@ -3,39 +3,52 @@ import AppKit
 
 struct ChatPane: View {
     let initialSourceId: String?
+    let initialUsername: String?
     @EnvironmentObject var desk: Desk
 
     @State private var sources = [SourceRecord]()
     @State private var selectedSourceId = ""
+    @State private var store: LocalStore?
     @State private var conversations = [ConversationItem]()
     @State private var selectedConv: ConversationItem?
     @State private var messages = [ChatMessageItem]()
     @State private var convQuery = ""
     @State private var msgQuery = ""
     @State private var kindFilter = "all"
+    @State private var pageLimit = 100
     @State private var fmtHTML = true
     @State private var fmtTXT = true
     @State private var fmtCSV = true
     @State private var fmtJSONL = true
     @State private var busy = false
-    @State private var progressText = ""
-    @State private var errorText = ""
-    @State private var statusText = ""
+    @State private var toast = ""
     @State private var confirmUnlock: SourceRecord?
     @State private var showExportSheet = false
     @State private var exportAll = false
+    @State private var anonymizeAI = false
+    @State private var renameSource: SourceRecord?
+    @State private var renameText = ""
+    @State private var searchTask: Task<Void, Never>?
 
     private var selectedSource: SourceRecord? {
         sources.first(where: { $0.sourceId == selectedSourceId })
     }
 
     private func label(for src: SourceRecord) -> String {
-        let clientName = desk.clients.first(where: { $0.bundle == src.bundleId })?.name ?? src.bundleId
-        return "\(clientName) · \(src.shortAccountName)"
+        let clientName = desk.clients.first(where: { $0.bundle == src.bundleId })?.name
+        return src.friendlyName(customLabels: desk.accountLabels, clientName: clientName)
     }
 
     private func appPath(for bundleId: String) -> String? {
         desk.clients.first(where: { $0.bundle == bundleId })?.path
+    }
+
+    private func showToast(_ text: String) {
+        toast = text
+        Task {
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            if toast == text { toast = "" }
+        }
     }
 
     func reload(keepSelection: Bool = true) {
@@ -54,92 +67,99 @@ struct ChatPane: View {
                         ?? list.first?.sourceId
                         ?? ""
                 }
-                if let src = selectedSource, src.cache?.ready == true {
-                    loadConversations()
-                } else {
-                    conversations = []
-                    selectedConv = nil
-                    messages = []
-                }
+                openStoreForSelection(jumpUsername: keepSelection ? nil : initialUsername)
             case .failure(let err):
-                errorText = err.localizedDescription
+                showToast(err.localizedDescription)
             }
         }
     }
 
-    func triggerUnlock(_ src: SourceRecord) {
-        // If we already have a key, decrypt directly with zero confirmation popup.
-        if src.keyAudit.hasKey {
-            performUnlock(src)
-        } else {
-            confirmUnlock = src
+    func openStoreForSelection(jumpUsername: String? = nil) {
+        guard let src = selectedSource, let cdir = src.cache?.cacheDir, src.cache?.ready == true else {
+            store = nil
+            conversations = []
+            selectedConv = nil
+            messages = []
+            return
         }
+        let s = LocalStore(cacheDir: URL(fileURLWithPath: cdir), accountId: src.accountId)
+        store = s
+        loadConversations(jumpUsername: jumpUsername)
+    }
+
+    func loadConversations(jumpUsername: String? = nil) {
+        guard let s = store else { return }
+        let q = convQuery, k = kindFilter
+        Task {
+            let list = await Task.detached(priority: .userInitiated) {
+                s.conversations(query: q, kind: k)
+            }.value
+            conversations = list
+            if let jump = jumpUsername, let target = list.first(where: { $0.username == jump }) {
+                selectConversation(target)
+            } else if let cur = selectedConv, let updated = list.first(where: { $0.username == cur.username }) {
+                selectConversation(updated, resetLimit: false)
+            } else if let first = list.first {
+                selectConversation(first)
+            } else {
+                selectedConv = nil
+                messages = []
+            }
+        }
+    }
+
+    func selectConversation(_ conv: ConversationItem, resetLimit: Bool = true) {
+        selectedConv = conv
+        if resetLimit { pageLimit = 100 }
+        guard let s = store else { return }
+        let q = msgQuery, lim = pageLimit, uname = conv.username
+        Task {
+            let rows = await Task.detached(priority: .userInitiated) {
+                s.messages(username: uname, query: q, limit: lim)
+            }.value
+            if selectedConv?.username == uname {
+                messages = rows
+            }
+        }
+    }
+
+    func loadOlder() {
+        guard let conv = selectedConv else { return }
+        pageLimit += 120
+        selectConversation(conv, resetLimit: false)
+    }
+
+    func triggerUnlock(_ src: SourceRecord) {
+        if src.keyAudit.hasKey { performUnlock(src) }
+        else { confirmUnlock = src }
     }
 
     func performUnlock(_ src: SourceRecord) {
         busy = true
-        errorText = ""
-        progressText = src.keyAudit.hasKey ? "正在解密最新聊天记录…" : "正在授权并解密（若微信弹出登录确认，请点确认）…"
         let path = appPath(for: src.bundleId)
         Task {
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try SourceInspector.unlock(sourceId: src.sourceId, appPath: path) }
             }.value
             busy = false
-            progressText = ""
             switch result {
             case .success(let captured):
-                let msg = captured ? "已完成授权并更新到最新聊天记录。" : "已更新到最新聊天记录。"
-                statusText = msg
-                desk.note(msg)
+                showToast(captured ? "已授权并同步最新记录" : "已同步最新记录")
+                desk.note(captured ? "已完成授权" : "已更新记录")
                 reload()
             case .failure(let err):
-                errorText = err.localizedDescription
+                showToast(err.localizedDescription)
                 desk.note(err.localizedDescription)
             }
         }
     }
 
-    func loadConversations() {
-        guard let src = selectedSource, src.cache?.ready == true else { return }
-        let sid = src.sourceId, q = convQuery, k = kindFilter
-        Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                Result { try SourceInspector.conversations(sourceId: sid, query: q, kind: k) }
-            }.value
-            switch result {
-            case .success(let list):
-                conversations = list
-                if let cur = selectedConv, let updated = list.first(where: { $0.username == cur.username }) {
-                    loadMessages(for: updated)
-                } else if let first = list.first {
-                    loadMessages(for: first)
-                } else {
-                    selectedConv = nil
-                    messages = []
-                }
-            case .failure(let err):
-                errorText = err.localizedDescription
-            }
-        }
-    }
-
-    func loadMessages(for conv: ConversationItem) {
-        selectedConv = conv
-        guard let src = selectedSource else { return }
-        let sid = src.sourceId, q = msgQuery
-        Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                Result { try SourceInspector.messages(sourceId: sid, username: conv.username, query: q, limit: 200) }
-            }.value
-            switch result {
-            case .success(let rows):
-                messages = rows
-                errorText = ""
-            case .failure(let err):
-                errorText = err.localizedDescription
-            }
-        }
+    func copyForAI() {
+        guard let conv = selectedConv, !messages.isEmpty else { return }
+        let md = LocalStore.formatMarkdownForAI(conversation: conv.displayName, messages: messages, anonymize: anonymizeAI)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(md, forType: .string)
+        showToast(anonymizeAI ? "已脱敏复制给 AI" : "已复制给 AI")
     }
 
     func runExport() {
@@ -156,247 +176,331 @@ struct ChatPane: View {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.prompt = "导出到此处"
+        panel.prompt = "导出"
         guard panel.runModal() == .OK, let dir = panel.url else { return }
 
         busy = true
-        progressText = "正在导出文件…"
-        let sid = src.sourceId
-        let user = exportAll ? nil : selectedConv?.username
-        let q = msgQuery
+        let sid = src.sourceId, user = exportAll ? nil : selectedConv?.username, q = msgQuery
         Task {
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try SourceInspector.exportMulti(sourceId: sid, username: user, formats: formats, outputDir: dir, query: q) }
             }.value
             busy = false
-            progressText = ""
             switch result {
-            case .success(let (count, latest, urls)):
-                let msg = "已导出 \(count) 条记录 · 最新至 \(String(latest.prefix(16)).replacingOccurrences(of: "T", with: " "))"
-                statusText = msg
-                desk.note(msg)
+            case .success(let (count, _, urls)):
+                showToast("已导出 \(count) 条")
                 if !urls.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(urls) }
             case .failure(let err):
-                errorText = err.localizedDescription
-                desk.note(err.localizedDescription)
+                showToast(err.localizedDescription)
             }
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(spacing: 0) {
+            // Floating glass top bar
             HStack(spacing: 10) {
                 if !sources.isEmpty {
-                    Picker("账号", selection: $selectedSourceId) {
+                    Menu {
                         ForEach(sources) { src in
-                            Text(label(for: src)).tag(src.sourceId)
+                            Button {
+                                selectedSourceId = src.sourceId
+                            } label: {
+                                Label(label(for: src), systemImage: src.sourceId == selectedSourceId ? "checkmark" : "person.crop.circle")
+                            }
+                        }
+                        if let cur = selectedSource {
+                            Divider()
+                            Button("重命名当前账号…") {
+                                renameText = label(for: cur)
+                                renameSource = cur
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            MonogramAvatar(name: selectedSource.map(label(for:)) ?? "微", size: 26, masked: desk.privacyMode)
+                            Text(selectedSource.map(label(for:)) ?? "选择账号")
+                                .font(.subheadline.weight(.semibold))
+                                .privacyMask(desk.privacyMode)
+                            Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .liquidCapsule()
+                }
+
+                Spacer()
+
+                if !toast.isEmpty {
+                    Text(toast)
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .liquidCapsule(interactive: false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                }
+
+                Button { desk.privacyMode.toggle() } label: {
+                    Image(systemName: desk.privacyMode ? "eye.slash.fill" : "eye")
+                }
+                .subtleGlassButton()
+                .help("隐私打码 (⌘⇧P)")
+
+                if let src = selectedSource {
+                    Button { triggerUnlock(src) } label: {
+                        if busy {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label(src.cache?.ready == true ? "更新" : "一键解密", systemImage: src.cache?.ready == true ? "arrow.clockwise" : "lock.open.fill")
                         }
                     }
-                    .labelsHidden()
-                    .frame(maxWidth: 280)
-                }
-                if let src = selectedSource {
-                    Text(src.cache?.ready == true ? "已解密" : src.keyAudit.displayLabel)
-                        .font(.caption)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .foregroundStyle(src.cache?.ready == true ? Color.teal : Color.orange)
-                        .background((src.cache?.ready == true ? Color.teal : Color.orange).opacity(0.12), in: Capsule())
-                }
-                Spacer()
-                if let src = selectedSource {
-                    Button {
-                        triggerUnlock(src)
-                    } label: {
-                        Label(src.cache?.ready == true ? "更新记录" : "一键解密", systemImage: src.cache?.ready == true ? "arrow.clockwise" : "lock.open.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
+                    .primaryGlassButton()
                     .disabled(busy)
                 }
-                Button {
-                    exportAll = (selectedConv == nil)
-                    showExportSheet = true
-                } label: {
-                    Label("导出…", systemImage: "square.and.arrow.up")
-                }
-                .disabled(busy || selectedSource?.cache?.ready != true)
-            }
 
-            if busy {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(progressText).font(.callout).foregroundStyle(.secondary)
+                if selectedSource?.cache?.ready == true {
+                    Button { copyForAI() } label: {
+                        Image(systemName: "sparkles")
+                    }
+                    .subtleGlassButton()
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+                    .help("复制给 AI (⌘⇧C)")
+                    .disabled(selectedConv == nil || messages.isEmpty)
+
+                    Button {
+                        exportAll = (selectedConv == nil)
+                        showExportSheet = true
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .subtleGlassButton()
+                    .help("导出")
                 }
             }
-            if !errorText.isEmpty {
-                Label(errorText, systemImage: "exclamationmark.circle.fill")
-                    .font(.callout)
-                    .foregroundStyle(.orange)
-                    .textSelection(.enabled)
-            } else if !statusText.isEmpty {
-                Text(statusText).font(.caption).foregroundStyle(.secondary)
-            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
 
             if sources.isEmpty {
-                emptyBox(
-                    title: "未找到本机微信账号",
-                    subtitle: "请先在「系统设置 › 隐私与安全性 › 完全磁盘访问权限」中勾选 WeChat Desk，再重新打开。",
+                centeredAction(
+                    icon: "lock.shield",
+                    title: "未发现本机微信",
                     actionTitle: "重新扫描"
                 ) { reload(keepSelection: false) }
             } else if let src = selectedSource, src.cache?.ready != true {
-                emptyBox(
-                    title: src.keyAudit.hasKey ? "点击即可读取聊天记录" : "首次查看需要一键解密",
-                    subtitle: src.keyAudit.hasKey
-                        ? "本机已保存该账号密钥，点击下方按钮即可读取最新记录。"
-                        : "点击下方按钮后，工具会短暂重启 \(label(for: src)) 以获取访问密钥，另一个微信不受影响。",
-                    actionTitle: "一键解密"
+                centeredAction(
+                    icon: "lock.open.desktopcomputer",
+                    title: label(for: src),
+                    actionTitle: busy ? "正在处理…" : "一键解密"
                 ) { triggerUnlock(src) }
             } else {
-                readerWorkspace
+                chatWorkspace
             }
         }
+        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: toast)
         .onAppear { reload(keepSelection: initialSourceId == nil) }
-        .onChange(of: selectedSourceId) { _ in
-            errorText = ""
-            statusText = ""
-            if selectedSource?.cache?.ready == true { loadConversations() }
-            else { conversations = []; selectedConv = nil; messages = [] }
+        .onChange(of: selectedSourceId) { _ in openStoreForSelection() }
+        .onChange(of: convQuery) { _ in
+            searchTask?.cancel()
+            searchTask = Task {
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                if !Task.isCancelled { loadConversations() }
+            }
         }
-        .alert("需要重启此微信一次",
+        .onChange(of: msgQuery) { _ in
+            searchTask?.cancel()
+            searchTask = Task {
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                if !Task.isCancelled, let c = selectedConv { selectConversation(c) }
+            }
+        }
+        .onChange(of: kindFilter) { _ in loadConversations() }
+        .alert("需要重启一次以授权",
                isPresented: Binding(get: { confirmUnlock != nil }, set: { if !$0 { confirmUnlock = nil } }),
                presenting: confirmUnlock) { src in
             Button("取消", role: .cancel) {}
-            Button("继续解密") { performUnlock(src) }
+            Button("继续") { performUnlock(src) }
         } message: { src in
-            Text("工具会短暂退出并重新打开 \(label(for: src)) 以完成授权，原应用不会被修改，另一个正在运行的微信不受影响。")
+            Text("仅短暂重启 \(label(for: src))，另一个微信保持在线。")
+        }
+        .sheet(item: $renameSource) { src in
+            VStack(alignment: .leading, spacing: 14) {
+                Text("备注昵称").font(.headline)
+                TextField("例如 工作号", text: $renameText).textFieldStyle(.roundedBorder)
+                HStack {
+                    Spacer()
+                    Button("取消") { renameSource = nil }
+                    Button("保存") {
+                        let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.isEmpty { desk.accountLabels.removeValue(forKey: src.sourceId) }
+                        else { desk.accountLabels[src.sourceId] = trimmed }
+                        renameSource = nil
+                    }.primaryGlassButton()
+                }
+            }.padding(22).frame(width: 320)
         }
         .sheet(isPresented: $showExportSheet) {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("导出聊天记录").font(.headline)
-                Picker("范围", selection: $exportAll) {
-                    Text("当前会话" + (selectedConv.map { "（\($0.displayName)）" } ?? "")).tag(false)
-                        .disabled(selectedConv == nil)
-                    Text("此账号全部会话").tag(true)
+            VStack(alignment: .leading, spacing: 16) {
+                Text("导出").font(.headline)
+                Picker("", selection: $exportAll) {
+                    Text(selectedConv.map { $0.displayName } ?? "当前会话").tag(false).disabled(selectedConv == nil)
+                    Text("全部会话").tag(true)
                 }
-                .pickerStyle(.radioGroup)
-                HStack(spacing: 14) {
+                .pickerStyle(.segmented)
+                HStack(spacing: 16) {
                     Toggle("HTML", isOn: $fmtHTML)
                     Toggle("TXT", isOn: $fmtTXT)
                     Toggle("CSV", isOn: $fmtCSV)
                     Toggle("JSONL", isOn: $fmtJSONL)
-                }
-                .toggleStyle(.checkbox)
-                Text("导出时会同时保存一份校验清单文件，方便核对记录来源与最新时间。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                }.toggleStyle(.checkbox)
+                Toggle("复制给 AI 时自动脱敏", isOn: $anonymizeAI).toggleStyle(.switch)
                 HStack {
                     Spacer()
                     Button("取消") { showExportSheet = false }
-                    Button("选择文件夹并导出") { runExport() }
-                        .buttonStyle(.borderedProminent)
+                    Button("选择位置") { runExport() }
+                        .primaryGlassButton()
                         .disabled(!(fmtHTML || fmtTXT || fmtCSV || fmtJSONL))
                 }
-            }
-            .padding(22)
-            .frame(width: 420)
+            }.padding(22).frame(width: 400)
         }
     }
 
-    private func emptyBox(title: String, subtitle: String, actionTitle: String, action: @escaping () -> Void) -> some View {
-        VStack(spacing: 14) {
-            Image(systemName: "lock.open.desktopcomputer")
-                .font(.system(size: 40))
-                .foregroundStyle(.teal)
-            Text(title).font(.title3.bold())
-            Text(subtitle)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 420)
+    private func centeredAction(icon: String, title: String, actionTitle: String, action: @escaping () -> Void) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: icon).font(.system(size: 44, weight: .light)).foregroundStyle(.teal)
+            Text(title).font(.title2.weight(.semibold))
             Button(actionTitle, action: action)
-                .buttonStyle(.borderedProminent)
+                .primaryGlassButton()
                 .controlSize(.large)
                 .disabled(busy)
         }
-        .frame(maxWidth: .infinity, minHeight: 360)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 16))
+        .padding(48)
+        .liquidCard(cornerRadius: 28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
     }
 
-    private var readerWorkspace: some View {
-        HStack(alignment: .top, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                TextField("搜索会话", text: $convQuery)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { loadConversations() }
+    private var chatWorkspace: some View {
+        HStack(spacing: 14) {
+            // Left floating glass conversation list
+            VStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
+                    TextField("搜索", text: $convQuery).textFieldStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(.primary.opacity(0.05), in: Capsule())
+
                 Picker("", selection: $kindFilter) {
                     Text("全部").tag("all")
                     Text("好友").tag("friend")
                     Text("群聊").tag("group")
-                    Text("公众号").tag("official")
+                    Text("号").tag("official")
                 }
                 .pickerStyle(.segmented)
-                .onChange(of: kindFilter) { _ in loadConversations() }
 
-                List(conversations, selection: Binding(
-                    get: { selectedConv?.username },
-                    set: { id in if let c = conversations.first(where: { $0.username == id }) { loadMessages(for: c) } }
-                )) { conv in
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text(conv.displayName).font(.subheadline.bold()).lineLimit(1)
-                            Spacer()
-                            Text("\(conv.messageCount)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                        if let latest = conv.latestTimeIso {
-                            Text(String(latest.prefix(16)).replacingOccurrences(of: "T", with: " "))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        ForEach(conversations) { conv in
+                            let active = conv.username == selectedConv?.username
+                            Button { selectConversation(conv) } label: {
+                                HStack(spacing: 10) {
+                                    MonogramAvatar(name: conv.displayName, size: 36, masked: desk.privacyMode)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack {
+                                            Text(conv.displayName)
+                                                .font(.subheadline.weight(.semibold))
+                                                .lineLimit(1)
+                                                .privacyMask(desk.privacyMode)
+                                            Spacer()
+                                            if let latest = conv.latestTimeIso {
+                                                Text(String(latest.prefix(10)).suffix(5))
+                                                    .font(.caption2.monospacedDigit())
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        Text("\(conv.messageCount) 条")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(active ? Color.teal.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
-                    .tag(conv.username)
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 4)
                 }
-                .frame(minHeight: 390)
             }
-            .frame(width: 250)
+            .padding(12)
+            .frame(width: 268)
+            .liquidCard(cornerRadius: 22)
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
+            // Right floating glass bubble stream
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
                     if let conv = selectedConv {
-                        Text(conv.displayName).font(.headline)
-                        Text("共 \(conv.messageCount) 条").font(.caption).foregroundStyle(.secondary)
+                        MonogramAvatar(name: conv.displayName, size: 30, masked: desk.privacyMode)
+                        Text(conv.displayName)
+                            .font(.headline)
+                            .lineLimit(1)
+                            .privacyMask(desk.privacyMode)
                     }
                     Spacer()
-                    TextField("搜索消息", text: $msgQuery)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 200)
-                        .onSubmit { if let c = selectedConv { loadMessages(for: c) } }
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
+                        TextField("搜索消息", text: $msgQuery).textFieldStyle(.plain).frame(width: 140)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.primary.opacity(0.05), in: Capsule())
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                Divider().opacity(0.35)
+
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
+                        if let conv = selectedConv, messages.count < conv.messageCount, msgQuery.isEmpty {
+                            Button("加载更早") { loadOlder() }
+                                .subtleGlassButton()
+                                .controlSize(.small)
+                                .frame(maxWidth: .infinity)
+                                .padding(.bottom, 6)
+                        }
                         ForEach(messages) { m in
                             VStack(alignment: m.isSelf ? .trailing : .leading, spacing: 3) {
-                                Text("\(m.sender) · \(String(m.time.prefix(19)).replacingOccurrences(of: "T", with: " "))")
+                                Text("\(m.isSelf ? "我" : m.sender) · \(String(m.time.prefix(16)).replacingOccurrences(of: "T", with: " "))")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
+                                    .privacyMask(desk.privacyMode && !m.isSelf)
                                 Text(verbatim: m.text)
                                     .textSelection(.enabled)
-                                    .padding(.horizontal, 12)
+                                    .padding(.horizontal, 13)
                                     .padding(.vertical, 8)
-                                    .background(m.isSelf ? Color.teal.opacity(0.18) : Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                                    .background(
+                                        m.isSelf
+                                            ? LinearGradient(colors: [Color.teal.opacity(0.34), Color.cyan.opacity(0.24)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                                            : LinearGradient(colors: [Color.primary.opacity(0.07), Color.primary.opacity(0.04)], startPoint: .topLeading, endPoint: .bottomTrailing),
+                                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    )
+                                    .privacyMask(desk.privacyMode)
                             }
                             .frame(maxWidth: .infinity, alignment: m.isSelf ? .trailing : .leading)
                         }
-                        if messages.isEmpty {
-                            Text("没有匹配的消息。").font(.callout).foregroundStyle(.secondary).padding(.top, 40)
-                                .frame(maxWidth: .infinity)
-                        }
                     }
-                    .padding(10)
+                    .padding(16)
                 }
-                .frame(minHeight: 390)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .liquidCard(cornerRadius: 22)
         }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 18)
     }
 }
