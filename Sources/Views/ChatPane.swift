@@ -163,8 +163,14 @@ struct ChatPane: View {
     func copyForAI(anonymize: Bool? = nil) {
         guard let conv = selectedConv, !messages.isEmpty else { return }
         let mask = anonymize ?? anonymizeAI
-        let md = LocalStore.formatMarkdownForAI(conversation: conv.displayName, messages: messages, anonymize: mask)
-        copyText(md, note: mask ? "已脱敏复制给 AI" : "已复制给 AI")
+        let mdRaw = LocalStore.formatMarkdownForAI(conversation: conv.displayName, messages: messages, anonymize: mask)
+        if mask {
+            let pii = PIIPseudonymizer(sessionConsistent: true)
+            let res = pii.redact(mdRaw)
+            copyText(res.text, note: "已隐去 \(res.count) 处敏感信息并复制")
+        } else {
+            copyText(mdRaw, note: "已复制给 AI")
+        }
     }
 
     func runExport() {

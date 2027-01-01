@@ -2,6 +2,35 @@
 
 All notable changes to WeChat Desk are documented here.
 
+## 2.0.0 - 2027-01-01
+
+### Architecture & Security
+- **Four-tier data security & zero orphan bloat** (`Sources/Core/Security/APFSStorage.swift`, `KeychainManager.swift`, `SQLCipherEngine.swift`, `scripts/key_setup.py`):
+  - Temporary capture copies now use APFS Copy-on-Write (`clonefile(2)` / `cp -cR`) and are removed automatically in `defer`/`finally`, plus cold-start orphan sweep (eliminating the legacy 2.8 GB `readable-clients/` leftover).
+  - Hardens the data directory with Time Machine exclusion (`isExcludedFromBackup = true`) and `.metadata_never_index`.
+  - Adds Keychain-backed secret storage (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`) and in-process SQLCipher raw-key (`x'<64hex>'`) runtime for encrypted `search_index.db` / vaults.
+- **Zero-external-dependency packaging** (`Packaging/bundle_frameworks.sh`, `scripts/build.sh`):
+  - Embeds `libsqlcipher.dylib`, `libcrypto.4.dylib`, and `libzstd.dylib` into `Contents/Frameworks/` with `@rpath` rewriting so packaged apps run cleanly without Homebrew library paths.
+- **Privacy pre-commit guard & CI** (`scripts/pre-commit-privacy-guard.sh`, `.github/workflows/ci.yml`, `.github/ISSUE_TEMPLATE/wechat_version_report.yml`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/ADR-v2.0.md`).
+- Removed legacy `0.1.0` zip binaries from the repository root.
+
+### Added
+- **Single-source streaming XML parser + 52-case Golden Corpus** (`Sources/Core/Parser/WeChatXMLParser.swift`, `Tests/GoldenCorpus/cases.json`).
+- **Zero-dictionary CJK FTS5 search engine** (`Sources/Core/Archive/CJKFTS5Indexer.swift`):
+  - Powered by Apple's `CFStringTokenizer` + bigram fallback over SQLCipher-encrypted `search_index.db`, with `from:` / `in:` / `type:` / `since:` / `YYYY..YYYY` query syntax.
+- **Offline `head_image.db` avatar decoder & debounced WAL watcher** (`Sources/Core/Media/HeadImageDecoder.swift`, `Sources/Core/Sync/DebouncedWALWatcher.swift`).
+- **Deterministic PII pseudonymizer** (`Sources/Core/Privacy/PIIPseudonymizer.swift`):
+  - Checksum-verified CN 18-digit ID (Mod 11-2) and bank card (Luhn), CN phones, emails, token URLs, order IDs, local `NLTagger` NER, session-consistent placeholders, and mandatory second-pass rescan.
+- **MacGate-style AI Privacy Firewall & MCP 2.0 Socket** (`Sources/Core/Gate/MCPApprovalGate.swift`, `Sockets/PIIMCP/mcp2_server.py`, `Sources/Views/AIGatewayPane.swift`):
+  - Scope policy allowlist, approval dialog, menu-bar kill-switch, audit log, and `ExternalApprovalDelegate` hook.
+  - Exposes `search_memory`, `extract_commitments_and_artifacts`, and `build_context` (default PII-redacted + `evidence_ref`).
+- **Persistent local code-signing cert socket** (`Sockets/CloneKit/persistent_signer.py`):
+  - 10-year self-signed Code Signing cert + explicit `cdhash`-free Designated Requirement pinned to `identifier` + leaf SHA-1 fingerprint (refuses official `/Applications/WeChat.app`).
+- **Four-tab Liquid Glass UI + `--demo` synthetic mode** (`Sources/Views/App.swift`, `Sources/Core/Demo/SyntheticArchiveGenerator.swift`):
+  - Streamlined `对话 / 记忆 / 分身 / AI 闸门` sidebar, `⌘K` global search sheet, bottom-left unified data-source capsule, standard `⌘,` Settings window, and 5,000-message zero-privacy `--demo` archive.
+- **Anonymous diagnostics & cleanup CLI**: `desk_cli.py doctor --anon` and `desk_cli.py cleanup-temp`.
+- **Verification suites**: `Tests/V2CoreTests.swift` and `Tests/test_v20_sockets.py`.
+
 ## 1.0.0 - 2026-12-30
 
 ### Architecture

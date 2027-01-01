@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Unified JSON CLI for WeChat Desk 1.0.0 — multi-container discovery, key capture/import,
-SQLCipher decryption, conversation reading, reports, smart merge, clone tools, and doctor checks.
+"""Unified JSON CLI for WeChat Desk 2.0.0 — discovery, APFS capture/cleanup,
+SQLCipher vault, reports, smart merge, clone tools, doctor (--anon), and MCP 2.0.
 """
 from __future__ import annotations
 
@@ -74,17 +74,34 @@ def cmd_env(args: argparse.Namespace) -> int:
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
-    """Friendly structured environment & clone health report."""
+    """Friendly structured environment & clone health report (supports `--anon` for GitHub Issues)."""
     env = key_setup.check_environment()
     apps_dir = Path("/Applications")
     clones = []
     if apps_dir.is_dir():
         for app in sorted(apps_dir.glob("WeChat*.app")):
             try:
-                clones.append(client_tools.inspect_signature(app))
+                info = client_tools.inspect_signature(app)
+                if args.anon:
+                    info = {
+                        "bundle_id": info["bundle_id"],
+                        "version": info["version"],
+                        "build": info["build"],
+                        "is_original": info["is_original"],
+                        "state": info["state"],
+                        "signature_valid": info["signature_valid"],
+                    }
+                clones.append(info)
             except sr.DeskError:
                 continue
-    return _emit({"ok": True, "version": "1.0.0", "env": env, "clients": clones})
+    return _emit({"ok": True, "version": "2.0.0", "anon": bool(args.anon), "env": env, "clients": clones})
+
+
+def cmd_cleanup_temp(args: argparse.Namespace) -> int:
+    """Remove leftover temporary readable WeChat clones and report bytes freed."""
+    root = Path(args.readable_root) if args.readable_root else None
+    freed = key_setup.cleanup_readable_clients(readable_root=root)
+    return _emit({"ok": True, "freed_bytes": freed, "freed_mb": round(freed / (1024 * 1024), 2)})
 
 
 def cmd_sources(args: argparse.Namespace) -> int:
@@ -420,7 +437,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("env", parents=[common]).set_defaults(func=cmd_env)
-    sub.add_parser("doctor", parents=[common]).set_defaults(func=cmd_doctor)
+    p_doc = sub.add_parser("doctor", parents=[common])
+    p_doc.add_argument("--anon", action="store_true", help="Strip local paths for anonymous GitHub issue reports.")
+    p_doc.set_defaults(func=cmd_doctor)
+
+    p_clean = sub.add_parser("cleanup-temp", parents=[common])
+    p_clean.add_argument("--readable-root", default=None)
+    p_clean.set_defaults(func=cmd_cleanup_temp)
     sub.add_parser("sources", parents=[common]).set_defaults(func=cmd_sources)
     sub.add_parser("running", parents=[common]).set_defaults(func=cmd_running)
 

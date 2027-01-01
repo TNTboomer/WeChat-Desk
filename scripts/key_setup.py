@@ -91,6 +91,33 @@ def check_environment() -> Dict[str, Any]:
     }
 
 
+def cleanup_readable_clients(readable_root: Optional[Path] = None, bundle_id: Optional[str] = None) -> int:
+    """Remove temporary readable WeChat clones and return total bytes freed."""
+    root = readable_root or default_readable_root()
+    targets = [root / _safe_bundle_dir_name(bundle_id)] if bundle_id else [root]
+    freed = 0
+    for target in targets:
+        if not target.exists():
+            continue
+        for dirpath, _dirnames, filenames in os.walk(target):
+            for fname in filenames:
+                try:
+                    freed += (Path(dirpath) / fname).lstat().st_size
+                except OSError:
+                    pass
+        shutil.rmtree(target, ignore_errors=True)
+    return freed
+
+
+def _clone_app_apfs(src: Path, dst: Path) -> subprocess.CompletedProcess:
+    """Prefer APFS Copy-on-Write (`cp -cR`); fall back to `ditto` when unsupported."""
+    cp = subprocess.run(["/bin/cp", "-cR", str(src), str(dst)], capture_output=True, text=True, check=False)
+    if cp.returncode == 0:
+        return cp
+    shutil.rmtree(dst, ignore_errors=True)
+    return subprocess.run(["/usr/bin/ditto", str(src), str(dst)], capture_output=True, text=True, check=False)
+
+
 def prepare_readable_copy(
     source_app: Path,
     bundle_id: str,
@@ -128,7 +155,7 @@ def prepare_readable_copy(
         staging = root / (app.name + ".staging")
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
-        proc = subprocess.run(["/usr/bin/ditto", str(app), str(staging)], capture_output=True, text=True, check=False)
+        proc = _clone_app_apfs(app, staging)
         if proc.returncode != 0:
             raise sr.DeskError("COPY_FAILED", f"复制应用失败: {(proc.stderr or proc.stdout).strip()[-500:]}")
         if copy_app.exists():
@@ -243,6 +270,7 @@ def capture_keys_for_bundle(
     readable_root: Optional[Path] = None,
     library: Optional[str] = None,
     timeout: int = 180,
+    keep_readable_copy: bool = False,
     progress: ProgressFn = None,
 ) -> Dict[str, Any]:
     """Capture passphrase for ONE specific bundle via target-PID LLDB and derive keys per account."""
@@ -257,6 +285,32 @@ def capture_keys_for_bundle(
         )
 
     copy_app = prepare_readable_copy(app_path, bundle_id, readable_root=readable_root, progress=progress)
+    try:
+        return _capture_with_copy(
+            bundle_id=bundle_id,
+            copy_app=copy_app,
+            sources=sources,
+            target_store=target_store,
+            library=library,
+            timeout=timeout,
+            progress=progress,
+        )
+    finally:
+        if not keep_readable_copy:
+            freed = cleanup_readable_clients(readable_root=readable_root, bundle_id=bundle_id)
+            _emit(progress, f"已自动清理临时副本（释放约 {freed // (1024 * 1024)} MB）")
+
+
+def _capture_with_copy(
+    *,
+    bundle_id: str,
+    copy_app: Path,
+    sources: List[sr.AccountSource],
+    target_store: Path,
+    library: Optional[str],
+    timeout: int,
+    progress: ProgressFn,
+) -> Dict[str, Any]:
     info = sr._default_info_reader(copy_app) or {}
     exe_name = str(info.get("CFBundleExecutable") or "WeChat")
     copy_exe = copy_app / "Contents" / "MacOS" / exe_name

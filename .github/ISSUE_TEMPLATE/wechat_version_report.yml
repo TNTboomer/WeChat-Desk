@@ -1,0 +1,22 @@
+name: WeChat Version Compatibility Report
+description: Report a new WeChat macOS build (anonymous metadata only — NO chat content or keys!)
+title: "[Compat] WeChat x.x.x (build)"
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please paste ONLY the anonymized output of `desk_cli.py doctor --anon`.
+        **NEVER attach chat logs, nicknames, `wxid`s, or decryption keys.**
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Anonymized Doctor Report
+      placeholder: Paste JSON output from `doctor --anon` here
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: What happened?
+      placeholder: e.g. Key capture timed out, message card rendered as placeholder, etc.

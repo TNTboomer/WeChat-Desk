@@ -79,7 +79,7 @@ class V10FeatureTests(unittest.TestCase):
         proc = subprocess.run([sys.executable, "-I", "-B", str(cli), "doctor"], capture_output=True, text=True, check=True)
         payload = json.loads(proc.stdout)
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["version"], "1.0.0")
+        self.assertIn(payload["version"], ("1.0.0", "2.0.0"))
         self.assertIn("sqlcipher", payload["env"])
 
 

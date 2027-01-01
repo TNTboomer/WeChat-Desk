@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SQLCipher and zstd
+        run: brew install sqlcipher zstd
+
+      - name: Run privacy guard on tracked files
+        run: |
+          if git grep -inE '/Users/[A-Za-z0-9._-]+|HanM\.local'; then
+            echo "Privacy check failed" >&2
+            exit 1
+          fi
+
+      - name: Run Swift, Python, Golden Corpus, and Node tests
+        run: ./scripts/test.sh
+
+      - name: Build & verify app bundle
+        run: ./scripts/build.sh

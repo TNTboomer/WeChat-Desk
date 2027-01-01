@@ -26,6 +26,9 @@ import UniformTypeIdentifiers
         didSet { UserDefaults.standard.set(accountLabels,forKey:"accountCustomLabels") }
     }
     @Published var privacyMode = false
+    @Published var demoMode = CommandLine.arguments.contains("--demo")
+    let aiGate = MCPApprovalGate()
+    @Published var lastFreedBytes: Int64 = 0
     @AppStorage("autoResignCheck") var autoResignCheck = true
     func chooseBackup(for client:Client) {
         let panel=NSOpenPanel()
@@ -53,6 +56,11 @@ import UniformTypeIdentifiers
     func start() {
         guard !started else { return }
         started = true
+        // M1 hardening: Time Machine & Spotlight exclusion + sweep orphan capture copies
+        let root = APFSStorage.defaultDataRoot
+        try? APFSStorage.hardenDataDirectory(root)
+        let freed = APFSStorage.sweepOrphanTempDirs(in: root)
+        if freed > 0 { lastFreedBytes = freed }
         if let data = defaults.data(forKey:"clients.v1"),
            let list = try? JSONDecoder().decode([Client].self, from:data) { clients = list }
         else { clients = Client.scan(in:Self.dirs) }
